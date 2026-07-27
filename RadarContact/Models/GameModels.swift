@@ -46,6 +46,9 @@ struct WarningFlags: OptionSet, Codable, Equatable {
     static let altitude = WarningFlags(rawValue: 1 << 4)
     static let gearSpeed = WarningFlags(rawValue: 1 << 5)
     static let turbulence = WarningFlags(rawValue: 1 << 6)
+    static let birdStrike = WarningFlags(rawValue: 1 << 7)
+    static let windShear = WarningFlags(rawValue: 1 << 8)
+    static let damage = WarningFlags(rawValue: 1 << 9)
 }
 
 /// Pilot device -> ATC device, ~10Hz. Sim time included so the ATC device can
@@ -141,6 +144,7 @@ enum CrashReason: String, Codable {
     case ground
     case gearUp
     case flaps
+    case retired
 
     var title: String {
         switch self {
@@ -151,6 +155,7 @@ enum CrashReason: String, Codable {
         case .ground: return "地表に衝突"
         case .gearUp: return "車輪未出"
         case .flaps: return "フラップ未設定"
+        case .retired: return "リタイア"
         }
     }
 }
@@ -173,6 +178,8 @@ struct GameStats: Codable, Equatable {
     var flightTime: Double = 0
     var fuelRemaining: Double = 0
     var nearMisses: Int = 0
+    /// Wider traffic proximity entries (他機接近).
+    var trafficApproaches: Int = 0
     var instructionsTotal: Int = 0
     var wilcoCount: Int = 0
     var unableCount: Int = 0
@@ -180,6 +187,7 @@ struct GameStats: Codable, Equatable {
     var difficulty: Difficulty = .normal
     /// Reconstructs the same Mission (traffic / storms) for result playback
     var missionSeed: UInt64 = 0
+    var scenarioIDRaw: String? = nil
     var callsign: String = ""
     var runwayName: String = ""
     var runwayHeadingDeg: Double = 0
@@ -189,15 +197,31 @@ struct GameStats: Codable, Equatable {
     var finalAltitudeFt: Double = 0
     var finalSpeedKt: Double = 0
     var distanceToAirportM: Double = 0
+    var birdStrikeCount: Int = 0
+    var peakDamagePct: Double = 0
+    /// Seconds in storm / turbulence / wind shear.
+    var roughAirSec: Double = 0
+    var windShearEventCount: Int = 0
     var timeline: [FlightLogEntry] = []
     var trackPath: [TrackPoint] = []
     var mountains: [MapHazard] = []
     var storms: [MapHazard] = []
     /// Sampled storm idle-offsets for result playback
     var stormOffsetSamples: [StormOffsetSample] = []
+    /// Cabin announcements (meal / seatbelt / landing call) net points.
+    var announcePts: Double = 0
+
+    var scenarioID: ScenarioID? {
+        scenarioIDRaw.flatMap(ScenarioID.init(rawValue:))
+    }
+
+    var isSolo: Bool { scenarioID != nil }
 
     var playbackMission: Mission? {
         guard missionSeed != 0 else { return nil }
+        if let scenarioID {
+            return SoloScenario.makeMission(id: scenarioID, seed: missionSeed)
+        }
         return Mission(seed: missionSeed, difficulty: difficulty)
     }
 
@@ -235,7 +259,7 @@ struct GameStats: Codable, Equatable {
     func stars(outcome: GameOutcome) -> Int {
         guard outcome.isWin else { return 0 }
         var s = 1
-        if nearMisses == 0 { s += 1 }
+        if nearMisses == 0 && trafficApproaches == 0 { s += 1 }
         if fuelRemaining >= 25 { s += 1 }
         return s
     }
@@ -243,9 +267,69 @@ struct GameStats: Codable, Equatable {
     func starBreakdown(outcome: GameOutcome) -> [(label: String, earned: Bool)] {
         [
             ("着陸成功", outcome.isWin),
-            ("ニアミスなし", outcome.isWin && nearMisses == 0),
+            ("他機接近なし", outcome.isWin && nearMisses == 0 && trafficApproaches == 0),
             ("残燃料 25%以上", outcome.isWin && fuelRemaining >= 25)
         ]
+    }
+
+    /// Solo score 0…10000 from fuel, near misses, time, comfort, traffic approaches, announcements.
+    func soloScore(outcome: GameOutcome) -> Int {
+        guard isSolo else { return 0 }
+
+        let fuelPts = clamp(fuelRemaining / 100, 0, 1) * 2_000
+
+        let nearMissPts = max(0, 2_000 - Double(nearMisses) * 700)
+
+        // Full at t=0, then fades out (0 by ~16 min).
+        let timePts = max(0, 2_000 * (1 - flightTime / 960))
+
+        let discomfort = clamp(
+            peakDamagePct / 100 * 0.4
+                + min(1, Double(birdStrikeCount) * 0.18)
+                + min(1, roughAirSec / 90) * 0.25
+                + min(1, Double(windShearEventCount) * 0.12) * 0.17,
+            0,
+            1
+        )
+        let comfortPts = (1 - discomfort) * 2_000
+
+        let approachPts = max(0, 2_000 - Double(trafficApproaches) * 350)
+
+        var total = fuelPts + nearMissPts + timePts + comfortPts + approachPts + announcePts
+        if !outcome.isWin {
+            total *= 0.35
+        }
+        return Int(clamp(total, 0, 10_000).rounded())
+    }
+
+    func soloScoreBreakdown(outcome: GameOutcome) -> [(label: String, points: Int)] {
+        guard isSolo else { return [] }
+        let fuelPts = Int((clamp(fuelRemaining / 100, 0, 1) * 2_000).rounded())
+        let nearMissPts = Int(max(0, 2_000 - Double(nearMisses) * 700).rounded())
+        let timePts = Int(max(0, 2_000 * (1 - flightTime / 960)).rounded())
+        let discomfort = clamp(
+            peakDamagePct / 100 * 0.4
+                + min(1, Double(birdStrikeCount) * 0.18)
+                + min(1, roughAirSec / 90) * 0.25
+                + min(1, Double(windShearEventCount) * 0.12) * 0.17,
+            0,
+            1
+        )
+        let comfortPts = Int(((1 - discomfort) * 2_000).rounded())
+        let approachPts = Int(max(0, 2_000 - Double(trafficApproaches) * 350).rounded())
+        let announce = Int(announcePts.rounded())
+        let rows: [(String, Int)] = [
+            ("残り燃料", fuelPts),
+            ("ニアミス", nearMissPts),
+            ("飛行時間", timePts),
+            ("乗り心地", comfortPts),
+            ("他機接近", approachPts),
+            ("アナウンス", announce),
+        ]
+        if outcome.isWin {
+            return rows
+        }
+        return rows.map { ($0.0, Int((Double($0.1) * 0.35).rounded())) }
     }
 }
 
@@ -336,9 +420,11 @@ struct FlightLogEntry: Codable, Equatable, Identifiable {
 
 /// One-shot notifications from the pilot device (edge-triggered events)
 enum GameEventWire: Codable, Equatable {
-    case nearMiss(total: Int)
+    case nearMiss(total: Int, callsign: String, distanceM: Double, altDiffFt: Double)
     case stormShift
     case turbulence
+    case birdStrike
+    case windShear
 }
 
 enum GameMessage: Codable {

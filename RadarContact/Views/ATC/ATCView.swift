@@ -32,42 +32,25 @@ struct ATCView: View {
                     clearanceAcked: game.landingClearanceAcknowledged
                 )
 
-                ZStack {
+                ZStack(alignment: .top) {
                     RadarView(
                         mission: mission,
-                        snapshot: game.radarContactLost ? nil : game.latestSnapshot,
+                        snapshot: game.latestSnapshot,
                         trail: game.trail,
                         landingClearanceSent: game.landingClearanceSent
                     )
+
                     if game.radarContactLost {
-                        VStack(spacing: 6) {
-                            Image(systemName: "antenna.radiowaves.left.and.right.slash")
-                                .font(Theme.title2)
-                            Text("レーダー通信途絶")
-                                .font(Theme.headline)
-                            Text("現在位置・針路・高度・速度は不明")
-                                .font(Theme.caption)
-                        }
-                        .foregroundStyle(Theme.alertRed)
-                        .padding(14)
-                        .background(Color.black.opacity(0.82))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        contactLostBanner
                     }
                 }
                 .frame(maxWidth: .infinity)
                 .aspectRatio(1, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.panelBorder))
-
-                if let banner = game.banner {
-                    Text(banner.text)
-                        .font(Theme.caption.weight(.bold))
-                        .foregroundStyle(banner.isAlert ? Theme.alertRed : Theme.amber)
-                        .frame(maxWidth: .infinity)
-                        .padding(8)
-                        .background((banner.isAlert ? Theme.alertRed : Theme.amber).opacity(0.15))
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                }
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(
+                    game.radarContactLost ? Theme.magenta.opacity(0.65) : Theme.panelBorder,
+                    lineWidth: game.radarContactLost ? 2 : 1
+                ))
 
                 statusStrip
 
@@ -75,7 +58,7 @@ struct ATCView: View {
                     .frame(height: 210)
 
                 ATCLogStrip(log: game.atcLog)
-                    .frame(height: 72)
+                    .frame(height: 96)
             } else {
                 ProgressView().tint(Theme.accent)
             }
@@ -85,6 +68,32 @@ struct ATCView: View {
         .foregroundStyle(.white)
     }
 
+    private var contactLostBanner: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "antenna.radiowaves.left.and.right.slash")
+                .font(Theme.title3)
+                .foregroundStyle(Theme.magenta)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("通信途絶 — 雷雲内")
+                    .font(Theme.caption.weight(.bold))
+                    .foregroundStyle(.white)
+                Text("表示は最終受信のまま更新停止 / 指示・通信不可")
+                    .font(Theme.caption2)
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.black.opacity(0.78))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Theme.magenta.opacity(0.7))
+                .frame(height: 2)
+        }
+    }
+
     private var header: some View {
         HStack {
             Text(game.mission?.callsign ?? "----")
@@ -92,7 +101,7 @@ struct ATCView: View {
                 .foregroundStyle(Theme.magenta)
             Spacer()
             if game.nearMissTotal > 0 {
-                Text("ニアミス \(game.nearMissTotal)")
+                Text("他機接近 \(game.nearMissTotal)")
                     .font(Theme.caption.weight(.bold))
                     .foregroundStyle(Theme.alertRed)
             }
@@ -104,20 +113,13 @@ struct ATCView: View {
 
     private var statusStrip: some View {
         Group {
-            if game.radarContactLost {
-                HStack(spacing: 8) {
-                    mini("針路", "不明")
-                    mini("高度", "不明")
-                    mini("速度", "不明")
-                    mini("位置", "不明")
-                    mini("燃料", "不明")
-                }
-            } else if let s = game.latestSnapshot, let mission = game.mission {
-                let headingOK = abs(Geo.angleDiff(s.headingDeg, mission.runway.headingDeg)) < LandingCriteria.headingToleranceDeg
-                let altitudeOK = s.altitudeFt < LandingCriteria.maxAltFt
-                let speedOK = s.speedKt < LandingCriteria.maxSpeedKt
+            if let s = game.latestSnapshot, let mission = game.mission {
+                let frozen = game.radarContactLost
+                let headingOK = !frozen && abs(Geo.angleDiff(s.headingDeg, mission.runway.headingDeg)) < LandingCriteria.headingToleranceDeg
+                let altitudeOK = !frozen && s.altitudeFt < LandingCriteria.maxAltFt
+                let speedOK = !frozen && s.speedKt < LandingCriteria.maxSpeedKt
                 let distanceM = Geo.distance(s.position, mission.runway.threshold)
-                let positionOK = distanceM < LandingCriteria.captureRadiusM
+                let positionOK = !frozen && distanceM < LandingCriteria.captureRadiusM
                 let distanceLabel: String = {
                     if distanceM < 1000 {
                         return "\(Int(distanceM))m"
@@ -126,11 +128,11 @@ struct ATCView: View {
                 }()
 
                 HStack(spacing: 8) {
-                    mini("針路", headingLabel(s.headingDeg) + "°", ok: headingOK)
-                    mini("高度", "\(Int(s.altitudeFt))", ok: altitudeOK)
-                    mini("速度", "\(Int(s.speedKt))", ok: speedOK)
-                    mini("位置", distanceLabel, ok: positionOK)
-                    mini("燃料", game.sharedFuelPct.map { "\($0)%" } ?? "未共有")
+                    mini("針路", headingLabel(s.headingDeg) + "°", ok: headingOK, frozen: frozen)
+                    mini("高度", "\(Int(s.altitudeFt))", ok: altitudeOK, frozen: frozen)
+                    mini("速度", "\(Int(s.speedKt))", ok: speedOK, frozen: frozen)
+                    mini("位置", distanceLabel, ok: positionOK, frozen: frozen)
+                    mini("燃料", game.sharedFuelPct.map { "\($0)%" } ?? "未共有", frozen: frozen)
                 }
             } else {
                 Text("自機データ待機中…")
@@ -143,12 +145,12 @@ struct ATCView: View {
         }
     }
 
-    private func mini(_ title: String, _ value: String, ok: Bool = false) -> some View {
+    private func mini(_ title: String, _ value: String, ok: Bool = false, frozen: Bool = false) -> some View {
         VStack(spacing: 2) {
             Text(title).font(Theme.instrument(8)).foregroundStyle(.secondary)
             Text(value)
                 .font(Theme.instrument(12, weight: .bold))
-                .foregroundStyle(ok ? Theme.accent : .white)
+                .foregroundStyle(ok ? Theme.accent : (frozen ? Theme.amber : .white))
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 6)
@@ -156,7 +158,11 @@ struct ATCView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .stroke(ok ? Theme.accent.opacity(0.55) : Theme.panelBorder, lineWidth: 1)
+                .stroke(
+                    ok ? Theme.accent.opacity(0.55)
+                        : (frozen ? Theme.amber.opacity(0.45) : Theme.panelBorder),
+                    lineWidth: 1
+                )
         )
     }
 }
@@ -350,13 +356,8 @@ struct RadarView: View {
             let p = project(tr.position, size: size)
             drawAircraft(context: context, at: p, heading: tr.headingDeg, color: Theme.alertRed.opacity(0.9), size: 7)
             context.draw(
-                Text(verbatim: tr.id).font(Theme.instrument(7)).foregroundColor(Theme.alertRed.opacity(0.8)),
-                at: CGPoint(x: p.x + 8, y: p.y - 6),
-                anchor: .leading
-            )
-            context.draw(
-                Text(verbatim: "\(Int(tr.altitudeFt))").font(Theme.instrument(7)).foregroundColor(.white.opacity(0.5)),
-                at: CGPoint(x: p.x + 8, y: p.y + 4),
+                Text(verbatim: "\(Int(tr.altitudeFt))").font(Theme.instrument(7)).foregroundColor(.white.opacity(0.65)),
+                at: CGPoint(x: p.x + 8, y: p.y - 4),
                 anchor: .leading
             )
         }
@@ -397,14 +398,26 @@ struct InstructionComposer: View {
     @State private var altitude = 6000
     @State private var speed = 220
 
+    private var canTransmit: Bool {
+        game.phase == .playing && !game.radarContactLost
+    }
+
     var body: some View {
         VStack(spacing: 8) {
+            if game.radarContactLost {
+                Text("通信途絶中 — 指示を送れません")
+                    .font(Theme.caption.weight(.bold))
+                    .foregroundStyle(Theme.magenta)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
             Picker("種類", selection: $kind) {
                 ForEach(InstructionKind.flightDirectives, id: \.self) { k in
                     Text(k.label).tag(k)
                 }
             }
             .pickerStyle(.segmented)
+            .disabled(!canTransmit)
 
             Group {
                 switch kind {
@@ -430,34 +443,26 @@ struct InstructionComposer: View {
                     EmptyView()
                 }
             }
+            .disabled(!canTransmit)
+            .opacity(canTransmit ? 1 : 0.45)
 
-            Button {
-                sendDirective()
-            } label: {
-                Text(sendLabel)
-                    .font(Theme.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(game.phase == .playing ? Theme.magenta : Theme.panel)
-                    .foregroundStyle(game.phase == .playing ? .white : .secondary)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-            }
-            .buttonStyle(.plain)
-            .disabled(game.phase != .playing)
+            transmitButton(
+                mark: "TX",
+                title: game.radarContactLost ? "通信途絶中" : sendLabel,
+                actionLabel: canTransmit ? "送信" : "不可",
+                accent: Theme.magenta,
+                enabled: canTransmit,
+                action: sendDirective
+            )
 
-            Button {
-                game.sendInstruction(kind: .clearedToLand, value: 0)
-            } label: {
-                Text(game.landingClearanceSent ? "着陸許可 送信済み" : "着陸許可を出す")
-                    .font(Theme.subheadline.weight(.bold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(game.landingClearanceSent ? Theme.panel : Theme.accent.opacity(0.2))
-                    .foregroundStyle(game.landingClearanceSent ? .secondary : Theme.accent)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-            }
-            .buttonStyle(.plain)
-            .disabled(game.phase != .playing || game.landingClearanceSent)
+            transmitButton(
+                mark: "CLR",
+                title: landingClearanceLabel,
+                actionLabel: landingClearanceEnabled ? "送信" : (game.landingClearanceSent ? "済" : "不可"),
+                accent: Theme.accent,
+                enabled: landingClearanceEnabled,
+                action: { game.sendInstruction(kind: .clearedToLand, value: 0) }
+            )
         }
         .padding(10)
         .panelStyle()
@@ -467,6 +472,16 @@ struct InstructionComposer: View {
         }
     }
 
+    private var landingClearanceEnabled: Bool {
+        canTransmit && !game.landingClearanceSent
+    }
+
+    private var landingClearanceLabel: String {
+        if game.landingClearanceSent { return "着陸許可 送信済み" }
+        if game.radarContactLost { return "通信途絶中" }
+        return "着陸許可を出す"
+    }
+
     private var sendLabel: String {
         switch kind {
         case .heading: return "針路 \(headingLabel(Double(heading)))° を送信"
@@ -474,6 +489,60 @@ struct InstructionComposer: View {
         case .speed: return "速度 \(speed) kt を送信"
         case .clearedToLand: return "着陸許可を送信"
         }
+    }
+
+    private func transmitButton(
+        mark: String,
+        title: String,
+        actionLabel: String,
+        accent: Color,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Text(mark)
+                    .font(Theme.instrument(11, weight: .bold))
+                    .tracking(0.6)
+                    .foregroundStyle(enabled ? .black : .white.opacity(0.35))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(enabled ? accent : Color.white.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+
+                Text(title)
+                    .font(Theme.instrument(13, weight: .bold))
+                    .foregroundStyle(enabled ? .white : .white.opacity(0.35))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+
+                Text(actionLabel)
+                    .font(Theme.label(10))
+                    .tracking(0.8)
+                    .foregroundStyle(enabled ? accent : .white.opacity(0.28))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(enabled ? accent.opacity(0.16) : Color.white.opacity(0.04))
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .stroke(enabled ? accent.opacity(0.7) : Theme.panelBorder, lineWidth: 1)
+                    )
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(enabled ? accent.opacity(0.14) : Theme.instrumentFace)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(enabled ? accent.opacity(0.75) : Theme.panelBorder, lineWidth: 1.5)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
     }
 
     private func sendDirective() {
@@ -486,6 +555,7 @@ struct InstructionComposer: View {
     }
 
     private func syncFromSnapshot() {
+        guard !game.radarContactLost else { return }
         if let s = game.latestSnapshot {
             heading = Int(Geo.normalizeDeg(s.headingDeg).rounded(toMultiple: 10))
             if heading == 0 { heading = 360 }
@@ -503,9 +573,15 @@ struct InstructionComposer: View {
         HStack {
             Button(action: onMinus) {
                 Image(systemName: "minus")
+                    .font(Theme.caption.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.7))
                     .frame(width: 44, height: 36)
-                    .background(Theme.panel)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .background(Theme.instrumentFace)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(Theme.panelBorder, lineWidth: 1)
+                    )
             }
             Spacer()
             VStack(spacing: 2) {
@@ -515,9 +591,15 @@ struct InstructionComposer: View {
             Spacer()
             Button(action: onPlus) {
                 Image(systemName: "plus")
+                    .font(Theme.caption.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.7))
                     .frame(width: 44, height: 36)
-                    .background(Theme.panel)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .background(Theme.instrumentFace)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(Theme.panelBorder, lineWidth: 1)
+                    )
             }
         }
         .buttonStyle(.plain)
@@ -528,28 +610,80 @@ struct ATCLogStrip: View {
     let log: [ATCLogEntry]
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                if log.isEmpty {
-                    Text("送信ログはここに表示されます")
-                        .font(Theme.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                } else {
-                    ForEach(log.suffix(12).reversed()) { entry in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(entry.instruction.shortText)
-                                .font(Theme.instrument(11, weight: .bold))
-                            Text(entry.response?.label ?? "…")
-                                .font(Theme.instrument(9))
-                                .foregroundStyle(responseColor(entry.response))
+                Text("COM LOG")
+                    .font(Theme.label(9))
+                    .tracking(1.2)
+                    .foregroundStyle(Theme.magenta.opacity(0.75))
+                Rectangle()
+                    .fill(Theme.panelBorder)
+                    .frame(height: 1)
+            }
+
+            if log.isEmpty {
+                Text("待機中")
+                    .font(Theme.instrument(11))
+                    .foregroundStyle(.white.opacity(0.28))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else {
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(alignment: .leading, spacing: 5) {
+                        ForEach(log.suffix(16).reversed()) { entry in
+                            logLine(entry)
                         }
-                        .padding(8)
-                        .panelStyle()
                     }
                 }
             }
-            .padding(.vertical, 2)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.instrumentFace)
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(Theme.panelBorder, lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func logLine(_ entry: ATCLogEntry) -> some View {
+        switch entry.kind {
+        case .sent(let instruction):
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("TX")
+                    .font(Theme.instrument(9, weight: .bold))
+                    .foregroundStyle(Theme.magenta.opacity(0.65))
+                    .frame(width: 20, alignment: .leading)
+                Text(instruction.shortText)
+                    .font(Theme.instrument(12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                Spacer(minLength: 8)
+                Text(responseLabel(entry.response))
+                    .font(Theme.instrument(10, weight: .bold))
+                    .foregroundStyle(responseColor(entry.response))
+            }
+
+        case .notice(let text, let isAlert):
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(isAlert ? "!!" : "..")
+                    .font(Theme.instrument(9, weight: .bold))
+                    .foregroundStyle(isAlert ? Theme.alertRed : Theme.amber.opacity(0.8))
+                    .frame(width: 20, alignment: .leading)
+                Text(text)
+                    .font(Theme.instrument(12))
+                    .foregroundStyle(isAlert ? Theme.alertRed : .white.opacity(0.7))
+                    .lineLimit(2)
+            }
+        }
+    }
+
+    private func responseLabel(_ r: PilotResponse?) -> String {
+        switch r {
+        case .wilco: return "了解"
+        case .unable: return "拒否"
+        case nil: return "——"
         }
     }
 
@@ -557,7 +691,7 @@ struct ATCLogStrip: View {
         switch r {
         case .wilco: return Theme.accent
         case .unable: return Theme.alertRed
-        case nil: return .secondary
+        case nil: return .white.opacity(0.3)
         }
     }
 }

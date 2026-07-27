@@ -109,6 +109,7 @@ struct SystemsDrawerOverlay: View {
 struct CockpitOverheadPanel: View {
     @Binding var systems: AircraftSystems
     var clearedToLand: Bool
+    var gearLockedDown: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -121,6 +122,10 @@ struct CockpitOverheadPanel: View {
                 Text("着陸前に車輪とフラップを展開")
                     .font(Theme.caption2.weight(.bold))
                     .foregroundStyle(Theme.lcdAmber)
+            } else if gearLockedDown {
+                Text("離陸まで車輪ロック")
+                    .font(Theme.caption2.weight(.bold))
+                    .foregroundStyle(Theme.cyan.opacity(0.8))
             }
 
             HStack(spacing: 10) {
@@ -128,7 +133,8 @@ struct CockpitOverheadPanel: View {
                     label: "車輪",
                     sublabel: systems.gearDown ? "下" : "上",
                     isOn: $systems.gearDown,
-                    accent: Theme.cyan
+                    accent: Theme.cyan,
+                    isLockedOn: gearLockedDown
                 )
                 CockpitToggleSwitch(
                     label: "フラップ",
@@ -153,10 +159,18 @@ struct CockpitOverheadPanel: View {
 struct CockpitSystemsSidebar: View {
     @Binding var systems: AircraftSystems
     var clearedToLand: Bool
+    var gearLockedDown: Bool = false
 
     var body: some View {
         VStack(spacing: 6) {
-            if clearedToLand && !systems.isLandingConfigured {
+            if gearLockedDown {
+                Text("離陸前\n車輪固定")
+                    .font(Theme.label(7))
+                    .foregroundStyle(Theme.cyan.opacity(0.85))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+            } else if clearedToLand && !systems.isLandingConfigured {
                 Text("着陸準備")
                     .font(Theme.label(7))
                     .foregroundStyle(Theme.lcdAmber)
@@ -166,31 +180,31 @@ struct CockpitSystemsSidebar: View {
             }
 
             CockpitToggleSwitch(
-                label: "輪",
+                label: "車輪",
                 sublabel: systems.gearDown ? "下" : "上",
                 isOn: $systems.gearDown,
                 accent: Theme.cyan,
-                sidebar: true
+                sidebar: true,
+                isLockedOn: gearLockedDown
             )
             CockpitToggleSwitch(
-                label: "フラ",
-                sublabel: systems.flapsLanding ? "着" : "上",
+                label: "フラップ",
+                sublabel: systems.flapsLanding ? "着陸" : "上",
                 isOn: $systems.flapsLanding,
                 accent: Theme.magenta,
                 sidebar: true
             )
             CockpitToggleSwitch(
-                label: "灯",
+                label: "着陸灯",
                 sublabel: systems.landingLights ? "オン" : "オフ",
                 isOn: $systems.landingLights,
                 accent: Theme.lcdAmber,
                 sidebar: true
             )
-
-            Spacer(minLength: 0)
         }
-        .padding(6)
-        .frame(maxHeight: .infinity, alignment: .top)
+        .padding(.vertical, 6)
+        .padding(.horizontal, 4)
+        .frame(maxHeight: .infinity)
         .cockpitBezel(cornerRadius: 8)
     }
 }
@@ -201,26 +215,30 @@ struct CockpitToggleSwitch: View {
     @Binding var isOn: Bool
     var accent: Color
     var sidebar: Bool = false
+    /// When true, switch stays ON and cannot be toggled off (e.g. gear on runway).
+    var isLockedOn: Bool = false
 
     var body: some View {
         Button {
+            guard !isLockedOn else { return }
             withAnimation(.spring(response: 0.22, dampingFraction: 0.75)) {
                 isOn.toggle()
             }
         } label: {
             VStack(spacing: sidebar ? 4 : 6) {
                 Text(label)
-                    .font(Theme.label(sidebar ? 8 : 8))
-                    .foregroundStyle(.white.opacity(0.4))
+                    .font(Theme.label(sidebar ? 7 : 8))
+                    .foregroundStyle(.white.opacity(isLockedOn ? 0.55 : 0.4))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                    .minimumScaleFactor(sidebar ? 0.5 : 0.7)
+                    .allowsTightening(true)
 
                 ZStack(alignment: isOn ? .bottom : .top) {
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(Color.black.opacity(0.45))
                         .overlay(
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .stroke(Theme.bezel, lineWidth: 1)
+                                .stroke(isLockedOn ? accent.opacity(0.55) : Theme.bezel, lineWidth: 1)
                         )
 
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
@@ -238,15 +256,18 @@ struct CockpitToggleSwitch: View {
                 }
                 .frame(height: sidebar ? 36 : 44)
 
-                Text(sublabel)
+                Text(isLockedOn ? "固定" : sublabel)
                     .font(Theme.instrument(sidebar ? 9 : 10, weight: .bold))
                     .foregroundStyle(isOn ? accent : .white.opacity(0.35))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                    .minimumScaleFactor(sidebar ? 0.55 : 0.7)
+                    .allowsTightening(true)
             }
             .frame(maxWidth: .infinity)
+            .opacity(isLockedOn ? 0.85 : 1)
         }
         .buttonStyle(.plain)
+        .disabled(isLockedOn)
     }
 }
 

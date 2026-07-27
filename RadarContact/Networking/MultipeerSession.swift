@@ -4,11 +4,12 @@ import os.log
 
 private let log = Logger(subsystem: "com.shimoda.RadarContact", category: "mc")
 
-/// Offline peer-to-peer link. The ATC device advertises, the pilot device
-/// browses and invites, so exactly one connection forms between the two roles.
+/// Offline peer-to-peer link. ATC advertises a 4-digit pair code; the pilot
+/// browses and invites only matching advertisers.
 @MainActor
 final class MultipeerSession: NSObject, ObservableObject, GameTransport {
     enum ConnectionState: Equatable {
+        case waitingForCode
         case searching
         case connecting
         case connected
@@ -16,8 +17,10 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
     }
 
     static let serviceType = "radar-contact"
+    static let pairCodeLength = 4
 
-    @Published private(set) var connectionState: ConnectionState = .searching
+    @Published private(set) var connectionState: ConnectionState = .waitingForCode
+    @Published private(set) var pairCode: String?
     var onMessage: ((GameMessage) -> Void)?
 
     let role: Role
@@ -33,24 +36,60 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
         session = MCSession(peer: myPeerID, securityIdentity: nil, encryptionPreference: .required)
         super.init()
         session.delegate = self
+    }
+
+    /// Validates and begins advertising (ATC) or browsing (pilot) with the pair code.
+    @discardableResult
+    func startMatching(withCode rawCode: String) -> Bool {
+        let code = Self.normalizedPairCode(rawCode)
+        guard code.count == Self.pairCodeLength else { return false }
+        guard connectionState == .waitingForCode || connectionState == .searching else { return false }
+
+        stopDiscovery()
+        pairCode = code
+        connectionState = .searching
 
         if role == .atc {
             let adv = MCNearbyServiceAdvertiser(
                 peer: myPeerID,
-                discoveryInfo: ["role": Role.atc.rawValue],
+                discoveryInfo: [
+                    "role": Role.atc.rawValue,
+                    "code": code,
+                ],
                 serviceType: Self.serviceType
             )
             adv.delegate = self
             adv.startAdvertisingPeer()
             advertiser = adv
-            log.info("advertising as \(name)")
+            log.info("advertising as \(self.myPeerID.displayName) code=\(code)")
         } else {
             let br = MCNearbyServiceBrowser(peer: myPeerID, serviceType: Self.serviceType)
             br.delegate = self
             br.startBrowsingForPeers()
             browser = br
-            log.info("browsing as \(name)")
+            log.info("browsing as \(self.myPeerID.displayName) code=\(code)")
         }
+        return true
+    }
+
+    /// ATC: pick a random 4-digit code and start advertising immediately.
+    @discardableResult
+    func startMatchingWithRandomCode() -> String? {
+        let code = Self.randomPairCode()
+        guard startMatching(withCode: code) else { return nil }
+        return code
+    }
+
+    /// Clears the code and returns to the input-wait state.
+    func resetPairCode() {
+        guard connectionState != .connected, connectionState != .connecting else { return }
+        stopDiscovery()
+        pairCode = nil
+        connectionState = .waitingForCode
+    }
+
+    static func randomPairCode() -> String {
+        String(format: "%04d", Int.random(in: 0...9999))
     }
 
     func send(_ message: GameMessage, reliable: Bool) {
@@ -63,10 +102,45 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
     }
 
     func shutdown() {
-        advertiser?.stopAdvertisingPeer()
-        browser?.stopBrowsingForPeers()
+        stopDiscovery()
         session.disconnect()
         onMessage = nil
+        pairCode = nil
+        connectionState = .waitingForCode
+    }
+
+    static func normalizedPairCode(_ raw: String) -> String {
+        String(raw.filter(\.isNumber).prefix(pairCodeLength))
+    }
+
+    static func isValidPairCode(_ raw: String) -> Bool {
+        normalizedPairCode(raw).count == pairCodeLength
+    }
+
+    private func stopDiscovery() {
+        advertiser?.stopAdvertisingPeer()
+        advertiser = nil
+        browser?.stopBrowsingForPeers()
+        browser = nil
+    }
+
+    private func resumeDiscoveryIfNeeded() {
+        guard let code = pairCode else {
+            connectionState = .waitingForCode
+            return
+        }
+        connectionState = .searching
+        if role == .atc {
+            if let advertiser {
+                advertiser.startAdvertisingPeer()
+            } else {
+                _ = startMatching(withCode: code)
+            }
+        } else if let browser {
+            browser.startBrowsingForPeers()
+        } else {
+            _ = startMatching(withCode: code)
+        }
     }
 
     private func handlePeerStateChange(_ peerState: MCSessionState, peer: MCPeerID) {
@@ -76,19 +150,31 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
             connectionState = .connecting
         case .connected:
             connectionState = .connected
-            advertiser?.stopAdvertisingPeer()
-            browser?.stopBrowsingForPeers()
+            stopDiscovery()
         case .notConnected:
             if connectionState == .connected {
                 connectionState = .lost
+            } else if pairCode != nil {
+                // Invitation failed or was dropped; keep looking with the same code.
+                resumeDiscoveryIfNeeded()
             } else {
-                // Invitation failed or was dropped; keep looking
-                connectionState = .searching
-                if role == .atc { advertiser?.startAdvertisingPeer() } else { browser?.startBrowsingForPeers() }
+                connectionState = .waitingForCode
             }
         @unknown default:
             break
         }
+    }
+
+    private func inviteContextData() -> Data? {
+        guard let code = pairCode else { return nil }
+        return "\(Role.pilot.rawValue)|\(code)".data(using: .utf8)
+    }
+
+    private func parseInviteContext(_ data: Data?) -> (role: String, code: String)? {
+        guard let raw = data.flatMap({ String(data: $0, encoding: .utf8) }) else { return nil }
+        let parts = raw.split(separator: "|", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return nil }
+        return (parts[0], parts[1])
     }
 }
 
@@ -112,23 +198,42 @@ extension MultipeerSession: MCSessionDelegate {
 }
 
 extension MultipeerSession: MCNearbyServiceAdvertiserDelegate {
-    nonisolated func advertiser(_ advertiser: MCNearbyServiceAdvertiser, didReceiveInvitationFromPeer peerID: MCPeerID, withContext context: Data?, invitationHandler: @escaping (Bool, MCSession?) -> Void) {
+    nonisolated func advertiser(
+        _ advertiser: MCNearbyServiceAdvertiser,
+        didReceiveInvitationFromPeer peerID: MCPeerID,
+        withContext context: Data?,
+        invitationHandler: @escaping (Bool, MCSession?) -> Void
+    ) {
         Task { @MainActor in
-            let peerRole = context.flatMap { String(data: $0, encoding: .utf8) }
-            let accept = peerRole == Role.pilot.rawValue && self.session.connectedPeers.isEmpty
-            log.info("invitation from \(peerID.displayName) role=\(peerRole ?? "?") accept=\(accept)")
+            let parsed = self.parseInviteContext(context)
+            let accept =
+                parsed?.role == Role.pilot.rawValue
+                && parsed?.code == self.pairCode
+                && self.session.connectedPeers.isEmpty
+            log.info(
+                "invitation from \(peerID.displayName) role=\(parsed?.role ?? "?") code=\(parsed?.code ?? "?") accept=\(accept)"
+            )
             invitationHandler(accept, accept ? self.session : nil)
         }
     }
 }
 
 extension MultipeerSession: MCNearbyServiceBrowserDelegate {
-    nonisolated func browser(_ browser: MCNearbyServiceBrowser, foundPeer peerID: MCPeerID, withDiscoveryInfo info: [String: String]?) {
+    nonisolated func browser(
+        _ browser: MCNearbyServiceBrowser,
+        foundPeer peerID: MCPeerID,
+        withDiscoveryInfo info: [String: String]?
+    ) {
         Task { @MainActor in
-            guard info?["role"] == Role.atc.rawValue, self.session.connectedPeers.isEmpty else { return }
-            log.info("found ATC peer \(peerID.displayName), inviting")
+            guard
+                info?["role"] == Role.atc.rawValue,
+                info?["code"] == self.pairCode,
+                self.session.connectedPeers.isEmpty,
+                let context = self.inviteContextData()
+            else { return }
+
+            log.info("found ATC peer \(peerID.displayName) code=\(self.pairCode ?? "?"), inviting")
             self.connectionState = .connecting
-            let context = Role.pilot.rawValue.data(using: .utf8)
             browser.invitePeer(peerID, to: self.session, withContext: context, timeout: 20)
         }
     }

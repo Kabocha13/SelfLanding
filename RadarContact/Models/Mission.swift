@@ -29,7 +29,13 @@ struct SeededRNG: RandomNumberGenerator {
 struct Runway {
     let threshold: SIMD2<Double>
     let headingDeg: Double
-    let lengthM: Double = 2800
+    let lengthM: Double
+
+    init(threshold: SIMD2<Double>, headingDeg: Double, lengthM: Double = 2800) {
+        self.threshold = threshold
+        self.headingDeg = headingDeg
+        self.lengthM = lengthM
+    }
 
     /// Unit vector of the landing direction
     var direction: SIMD2<Double> { Geo.headingVector(headingDeg) }
@@ -101,6 +107,7 @@ struct Mission {
     let seed: UInt64
     let difficulty: Difficulty
     let callsign: String
+    /// Arrival / landing runway (co-op and solo)
     let runway: Runway
     let mountains: [Mountain]
     let storms: [Storm]
@@ -108,9 +115,9 @@ struct Mission {
     let startPosition: SIMD2<Double>
     let startHeadingDeg: Double
     let startAltitudeFt: Double
-    let startSpeedKt: Double = 220
+    let startSpeedKt: Double
     /// Drawing/culling bounds (map is a square of ±worldRadiusM around origin)
-    let worldRadiusM: Double = 32_000
+    let worldRadiusM: Double
     /// Starting fuel percentage
     let startFuelPct: Double
     /// Outside approachSafeRadiusM from the runway, altitude must stay at or above this
@@ -118,9 +125,34 @@ struct Mission {
     /// Within this radius of the runway, descent below minEnrouteAltitudeFt is allowed for landing
     let approachSafeRadiusM: Double
 
+    // Solo / scenario fields (nil / defaults for co-op)
+    let scenarioID: ScenarioID?
+    let departureRunway: Runway?
+    let departureAirport: AirportRef?
+    let arrivalAirport: AirportRef?
+    let requiresLandingClearance: Bool
+    let startOnGround: Bool
+    let birdStrikeZones: [BirdStrikeZone]
+    /// Seconds to burn 100% fuel at baseline cruise (solo uses longer endurance)
+    let fuelEnduranceSec: Double
+
+    var isSoloScenario: Bool { scenarioID != nil }
+
+    /// Co-op random mission
     init(seed: UInt64, difficulty: Difficulty = .normal) {
         self.seed = seed
         self.difficulty = difficulty
+        self.scenarioID = nil
+        self.departureRunway = nil
+        self.departureAirport = nil
+        self.arrivalAirport = nil
+        self.requiresLandingClearance = true
+        self.startOnGround = false
+        self.birdStrikeZones = []
+        self.fuelEnduranceSec = 540
+        self.startSpeedKt = 220
+        self.worldRadiusM = 32_000
+
         var rng = SeededRNG(seed: seed)
 
         callsign = "JL" + String(rng.int(in: 100...899))
@@ -234,6 +266,57 @@ struct Mission {
             ))
         }
         self.traffic = traffic
+    }
+
+    /// Scenario / solo factory
+    init(
+        seed: UInt64,
+        difficulty: Difficulty,
+        callsign: String,
+        runway: Runway,
+        mountains: [Mountain],
+        storms: [Storm],
+        traffic: [TrafficPlan],
+        startPosition: SIMD2<Double>,
+        startHeadingDeg: Double,
+        startAltitudeFt: Double,
+        startSpeedKt: Double,
+        worldRadiusM: Double,
+        startFuelPct: Double,
+        minEnrouteAltitudeFt: Double,
+        approachSafeRadiusM: Double,
+        scenarioID: ScenarioID?,
+        departureRunway: Runway?,
+        departureAirport: AirportRef?,
+        arrivalAirport: AirportRef?,
+        requiresLandingClearance: Bool,
+        startOnGround: Bool,
+        birdStrikeZones: [BirdStrikeZone],
+        fuelEnduranceSec: Double
+    ) {
+        self.seed = seed
+        self.difficulty = difficulty
+        self.callsign = callsign
+        self.runway = runway
+        self.mountains = mountains
+        self.storms = storms
+        self.traffic = traffic
+        self.startPosition = startPosition
+        self.startHeadingDeg = startHeadingDeg
+        self.startAltitudeFt = startAltitudeFt
+        self.startSpeedKt = startSpeedKt
+        self.worldRadiusM = worldRadiusM
+        self.startFuelPct = startFuelPct
+        self.minEnrouteAltitudeFt = minEnrouteAltitudeFt
+        self.approachSafeRadiusM = approachSafeRadiusM
+        self.scenarioID = scenarioID
+        self.departureRunway = departureRunway
+        self.departureAirport = departureAirport
+        self.arrivalAirport = arrivalAirport
+        self.requiresLandingClearance = requiresLandingClearance
+        self.startOnGround = startOnGround
+        self.birdStrikeZones = birdStrikeZones
+        self.fuelEnduranceSec = fuelEnduranceSec
     }
 
     func trafficStates(at t: Double) -> [TrafficState] {

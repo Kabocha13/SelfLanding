@@ -23,11 +23,17 @@ struct ResultView: View {
             ScrollView {
                 VStack(spacing: 18) {
                     summaryHeader
-                    starSection
+                    if game.isSolo {
+                        soloScoreSection
+                    } else {
+                        starSection
+                    }
                     flightSection
                     progressionMapSection
                     finalStateSection
-                    if outcome.isWin {
+                    if game.isSolo {
+                        soloScoreGuideSection
+                    } else if outcome.isWin {
                         starGuideSection
                     } else {
                         failHintSection
@@ -41,7 +47,9 @@ struct ResultView: View {
                 Button {
                     game.requestRestart()
                 } label: {
-                    Text(game.localRestartRequested ? "相手の再開待ち…" : "もう一回")
+                    Text(game.localRestartRequested
+                          ? (game.isSolo ? "再ブリーフィングへ…" : "相手の再開待ち…")
+                          : "もう一回")
                         .font(Theme.headline)
                         .frame(maxWidth: .infinity)
                         .padding()
@@ -62,6 +70,7 @@ struct ResultView: View {
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.bg)
+        .onAppear { OrientationLock.lockPortrait() }
     }
 
     private var summaryHeader: some View {
@@ -73,11 +82,56 @@ struct ResultView: View {
             Text(outcome.title)
                 .font(Theme.largeTitle)
 
-            Text(outcome.isWin ? "協力フライト成功" : "フライト失敗")
+            Text(outcome.isWin
+                 ? (game.isSolo ? "ソロフライト成功" : "協力フライト成功")
+                 : "フライト失敗")
                 .font(Theme.subheadline)
                 .foregroundStyle(.secondary)
         }
         .padding(.top, 12)
+    }
+
+    private var soloScoreSection: some View {
+        let score = stats.soloScore(outcome: outcome)
+        return VStack(spacing: 10) {
+            Text("SCORE")
+                .font(Theme.label(10))
+                .foregroundStyle(.white.opacity(0.4))
+            Text("\(score)")
+                .font(Theme.instrument(42, weight: .bold))
+                .foregroundStyle(outcome.isWin ? Theme.lcdGreen : Theme.alertRed)
+                .monospacedDigit()
+            Text(" / 10000")
+                .font(Theme.instrument(14))
+                .foregroundStyle(.white.opacity(0.35))
+        }
+        .frame(maxWidth: .infinity)
+        .padding()
+        .panelStyle()
+    }
+
+    private var soloScoreGuideSection: some View {
+        resultCard(title: outcome.isWin ? "スコア内訳" : "失敗理由") {
+            if !outcome.isWin {
+                Text(failDetail)
+                    .font(Theme.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 8)
+            }
+            ForEach(Array(stats.soloScoreBreakdown(outcome: outcome).enumerated()), id: \.offset) { _, row in
+                HStack {
+                    Text(row.label)
+                        .font(Theme.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(row.points)")
+                        .font(Theme.instrument(14, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .monospacedDigit()
+                }
+            }
+        }
     }
 
     private var starSection: some View {
@@ -100,8 +154,13 @@ struct ResultView: View {
 
     private var flightSection: some View {
         resultCard(title: "フライト概要") {
-            statRow("難易度", stats.difficulty.displayName)
-            Divider().overlay(Theme.panelBorder)
+            if game.isSolo, let scenario = stats.scenarioID {
+                statRow("モード", scenario.title)
+                Divider().overlay(Theme.panelBorder)
+            } else {
+                statRow("難易度", stats.difficulty.displayName)
+                Divider().overlay(Theme.panelBorder)
+            }
             if !stats.callsign.isEmpty {
                 statRow("コールサイン", stats.callsign)
                 Divider().overlay(Theme.panelBorder)
@@ -114,7 +173,17 @@ struct ResultView: View {
             Divider().overlay(Theme.panelBorder)
             statRow("残燃料", "\(Int(stats.fuelRemaining))%")
             Divider().overlay(Theme.panelBorder)
-            statRow("ニアミス", "\(stats.nearMisses) 回")
+            if game.isSolo {
+                statRow("ニアミス", "\(stats.nearMisses) 回")
+                Divider().overlay(Theme.panelBorder)
+                statRow("他機接近", "\(stats.trafficApproaches) 回")
+                Divider().overlay(Theme.panelBorder)
+                statRow("バードストライク", stats.birdStrikeCount > 0 ? "\(stats.birdStrikeCount) 回" : "なし")
+                Divider().overlay(Theme.panelBorder)
+                statRow("最大損傷", "\(Int(stats.peakDamagePct))%")
+            } else {
+                statRow("他機接近", "\(stats.nearMisses) 回")
+            }
         }
     }
 
@@ -126,6 +195,9 @@ struct ResultView: View {
                     .foregroundStyle(.secondary)
             } else {
                 HStack {
+                    Text("ピンチまたは ± で拡大")
+                        .font(Theme.caption2)
+                        .foregroundStyle(.tertiary)
                     Spacer()
                     Button {
                         showEventMarkers.toggle()
@@ -150,7 +222,7 @@ struct ResultView: View {
                     selectedEventID: $selectedEventID,
                     showEventMarkers: showEventMarkers
                 )
-                .frame(height: 280)
+                .frame(height: 300)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.panelBorder))
 
@@ -164,8 +236,12 @@ struct ResultView: View {
                     legendDot(Theme.cyan, "自機")
                     legendDot(Theme.alertRed, "他機")
                     legendDot(Theme.accent, "空港")
-                    legendDot(Theme.ground, "山")
-                    legendDot(Theme.magenta, "雷雲")
+                    if game.isSolo {
+                        legendDot(Theme.magenta, "ハザード")
+                    } else {
+                        legendDot(Theme.ground, "山")
+                        legendDot(Theme.magenta, "雷雲")
+                    }
                 }
                 .font(Theme.caption2)
                 .foregroundStyle(.secondary)
@@ -315,11 +391,15 @@ struct ResultView: View {
         case .crashed(.unsafeAltitude):
             return "空港に近づく前に最低安全高度を下回りました。途中は高度を保ち、進入圏内で着陸高度まで下げてください。"
         case .crashed(.ground):
-            return "地表に接触しました。着陸許可と進入条件を満たさないまま高度0になると墜落します。"
+            return game.isSolo
+                ? "地表に接触しました。着陸円・針路・速度・高度の条件を満たさないまま高度0になると墜落します。"
+                : "地表に接触しました。着陸許可と進入条件を満たさないまま高度0になると墜落します。"
         case .crashed(.gearUp):
             return "車輪を出さないまま着陸しようとしました。右端の機体パネルから車輪ハンドルを引き出してください。"
         case .crashed(.flaps):
             return "フラップが着陸位置ではありません。機体パネルからフラップを引き出してセットしてください。"
+        case .crashed(.retired):
+            return "フライトを途中で中断しました。"
         }
     }
 
@@ -427,15 +507,37 @@ struct ResultFlightMap: View {
     @Binding var selectedEventID: UUID?
     var showEventMarkers: Bool = true
 
+    @State private var zoom: CGFloat = 1
+    @State private var pan: CGSize = .zero
+    @GestureState private var pinchScale: CGFloat = 1
+    @GestureState private var dragTranslation: CGSize = .zero
+
+    private let minZoom: CGFloat = 1
+    private let maxZoom: CGFloat = 4
+
     private var events: [FlightLogEntry] {
         stats.timeline.filter { $0.position != nil }
     }
 
     private var mission: Mission? { stats.playbackMission }
 
+    private var liveZoom: CGFloat {
+        min(max(zoom * pinchScale, minZoom), maxZoom)
+    }
+
+    private var livePan: CGSize {
+        CGSize(width: pan.width + dragTranslation.width, height: pan.height + dragTranslation.height)
+    }
+
     var body: some View {
         GeometryReader { geo in
-            let layout = MapLayout(stats: stats, mission: mission, size: geo.size)
+            let layout = MapLayout(
+                stats: stats,
+                mission: mission,
+                size: geo.size,
+                zoom: liveZoom,
+                pan: livePan
+            )
             ZStack {
                 Color(red: 0.02, green: 0.06, blue: 0.05)
 
@@ -475,8 +577,80 @@ struct ResultFlightMap: View {
                     .foregroundStyle(Theme.accent)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .padding(.top, 8)
+
+                mapZoomControls
+                    .zIndex(20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .padding(8)
+            }
+            .contentShape(Rectangle())
+            .clipped()
+            .gesture(pinchGesture)
+            .simultaneousGesture(panGesture, including: zoom > minZoom + 0.02 ? .all : .subviews)
+        }
+    }
+
+    private var mapZoomControls: some View {
+        VStack(spacing: 6) {
+            zoomButton("plus", enabled: zoom < maxZoom - 0.01) {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    zoom = min(maxZoom, zoom * 1.35)
+                }
+            }
+            zoomButton("minus", enabled: zoom > minZoom + 0.01) {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    zoom = max(minZoom, zoom / 1.35)
+                    if zoom <= minZoom + 0.001 { pan = .zero }
+                }
+            }
+            zoomButton("arrow.counterclockwise", enabled: zoom > minZoom + 0.01 || pan != .zero) {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    zoom = 1
+                    pan = .zero
+                }
             }
         }
+    }
+
+    private func zoomButton(_ systemName: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(Theme.caption.weight(.bold))
+                .foregroundStyle(enabled ? .white : .white.opacity(0.35))
+                .frame(width: 32, height: 32)
+                .background(Color.black.opacity(0.65))
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(Theme.panelBorder, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+    }
+
+    private var pinchGesture: some Gesture {
+        MagnifyGesture()
+            .updating($pinchScale) { value, state, _ in
+                state = value.magnification
+            }
+            .onEnded { value in
+                zoom = min(max(zoom * value.magnification, minZoom), maxZoom)
+                if zoom <= minZoom + 0.001 { pan = .zero }
+            }
+    }
+
+    private var panGesture: some Gesture {
+        DragGesture(minimumDistance: 10)
+            .updating($dragTranslation) { value, state, _ in
+                state = value.translation
+            }
+            .onEnded { value in
+                pan = CGSize(
+                    width: pan.width + value.translation.width,
+                    height: pan.height + value.translation.height
+                )
+            }
     }
 
     private func drawMap(context: GraphicsContext, layout: MapLayout) {
@@ -493,31 +667,46 @@ struct ResultFlightMap: View {
             )
         }
 
-        for mountain in stats.mountains {
-            let c = layout.project(mountain.position)
-            let r = mountain.radiusM * layout.scale
-            let rect = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
-            context.fill(Path(ellipseIn: rect), with: .color(Theme.ground.opacity(0.45)))
-            context.stroke(Path(ellipseIn: rect), with: .color(Theme.amber.opacity(0.5)), lineWidth: 1)
-        }
-
-        if let mission {
+        let isSolo = stats.scenarioID != nil
+        if isSolo, let mission {
             let offsets = stats.stormOffsets(at: t)
-            for (index, storm) in mission.storms.enumerated() {
-                let offset = index < offsets.count ? offsets[index] : .zero
-                let c = layout.project(storm.center(at: t) + offset)
-                let r = storm.radiusM * layout.scale
-                let rect = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
-                context.fill(Path(ellipseIn: rect), with: .color(Theme.magenta.opacity(0.18)))
-                context.stroke(Path(ellipseIn: rect), with: .color(Theme.magenta.opacity(0.65)), lineWidth: 1.2)
-            }
+            let worldSpan = Double(min(layout.size.width, layout.size.height)) / max(layout.scale, 1e-6)
+            SoloHazardField.drawCombinedContours(
+                context: context,
+                mission: mission,
+                simTime: t,
+                stormOffsets: offsets,
+                mid: layout.mid,
+                span: worldSpan,
+                project: { layout.project($0) }
+            )
         } else {
-            for storm in stats.storms {
-                let c = layout.project(storm.position)
-                let r = storm.radiusM * layout.scale
+            for mountain in stats.mountains {
+                let c = layout.project(mountain.position)
+                let r = mountain.radiusM * layout.scale
                 let rect = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
-                context.fill(Path(ellipseIn: rect), with: .color(Theme.magenta.opacity(0.18)))
-                context.stroke(Path(ellipseIn: rect), with: .color(Theme.magenta.opacity(0.65)), lineWidth: 1.2)
+                context.fill(Path(ellipseIn: rect), with: .color(Theme.ground.opacity(0.45)))
+                context.stroke(Path(ellipseIn: rect), with: .color(Theme.amber.opacity(0.5)), lineWidth: 1)
+            }
+
+            if let mission {
+                let offsets = stats.stormOffsets(at: t)
+                for (index, storm) in mission.storms.enumerated() {
+                    let offset = index < offsets.count ? offsets[index] : .zero
+                    let c = layout.project(storm.center(at: t) + offset)
+                    let r = storm.radiusM * layout.scale
+                    let rect = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
+                    context.fill(Path(ellipseIn: rect), with: .color(Theme.magenta.opacity(0.18)))
+                    context.stroke(Path(ellipseIn: rect), with: .color(Theme.magenta.opacity(0.65)), lineWidth: 1.2)
+                }
+            } else {
+                for storm in stats.storms {
+                    let c = layout.project(storm.position)
+                    let r = storm.radiusM * layout.scale
+                    let rect = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
+                    context.fill(Path(ellipseIn: rect), with: .color(Theme.magenta.opacity(0.18)))
+                    context.stroke(Path(ellipseIn: rect), with: .color(Theme.magenta.opacity(0.65)), lineWidth: 1.2)
+                }
             }
         }
 
@@ -566,8 +755,8 @@ struct ResultFlightMap: View {
                 let p = layout.project(tr.position)
                 drawAircraft(context: context, at: p, heading: tr.headingDeg, color: Theme.alertRed.opacity(0.9), size: 7)
                 context.draw(
-                    Text(verbatim: tr.id).font(Theme.instrument(7)).foregroundColor(Theme.alertRed.opacity(0.85)),
-                    at: CGPoint(x: p.x + 8, y: p.y - 6),
+                    Text(verbatim: "\(Int(tr.altitudeFt))").font(Theme.instrument(7)).foregroundColor(.white.opacity(0.65)),
+                    at: CGPoint(x: p.x + 8, y: p.y - 4),
                     anchor: .leading
                 )
             }
@@ -645,27 +834,19 @@ private struct MapLayout {
     let mid: SIMD2<Double>
     let scale: Double
     let size: CGSize
+    let pan: CGSize
 
-    init(stats: GameStats, mission: Mission?, size: CGSize) {
+    init(stats: GameStats, mission: Mission?, size: CGSize, zoom: CGFloat = 1, pan: CGSize = .zero) {
         self.size = size
+        self.pan = pan
+        // Fit track / runway / events only — distant hazards must not pull the camera out.
         var points: [SIMD2<Double>] = stats.trackPath.map(\.position)
         points.append(SIMD2(stats.runwayX, stats.runwayY))
         points.append(contentsOf: stats.timeline.compactMap(\.position))
-        points.append(contentsOf: stats.mountains.map(\.position))
-        points.append(contentsOf: stats.storms.map(\.position))
 
-        if let mission {
-            let samples = stride(from: 0.0, through: max(stats.flightTime, 1), by: max(stats.flightTime / 8, 20))
-            for t in samples {
-                let offsets = stats.stormOffsets(at: t)
-                for tr in mission.trafficStates(at: t) {
-                    points.append(tr.position)
-                }
-                for (index, storm) in mission.storms.enumerated() {
-                    let offset = index < offsets.count ? offsets[index] : .zero
-                    points.append(storm.center(at: t) + offset)
-                }
-            }
+        if points.isEmpty, let mission {
+            points.append(mission.runway.threshold)
+            points.append(mission.startPosition)
         }
 
         if points.isEmpty {
@@ -681,15 +862,16 @@ private struct MapLayout {
         let minY = ys.min()!
         let maxY = ys.max()!
         mid = SIMD2((minX + maxX) / 2, (minY + maxY) / 2)
-        let span = max(max(maxX - minX, maxY - minY), LandingCriteria.captureRadiusM * 2)
-        let padded = span * 1.35
-        scale = Double(min(size.width, size.height)) / (2 * padded)
+        let span = max(max(maxX - minX, maxY - minY), LandingCriteria.captureRadiusM * 2.4)
+        let padded = span * 1.12
+        let baseScale = Double(min(size.width, size.height) * 0.92) / padded
+        scale = baseScale * Double(zoom)
     }
 
     func project(_ p: SIMD2<Double>) -> CGPoint {
         CGPoint(
-            x: size.width / 2 + (p.x - mid.x) * scale,
-            y: size.height / 2 - (p.y - mid.y) * scale
+            x: size.width / 2 + (p.x - mid.x) * scale + pan.width,
+            y: size.height / 2 - (p.y - mid.y) * scale + pan.height
         )
     }
 }

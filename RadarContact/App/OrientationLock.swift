@@ -1,6 +1,6 @@
 import UIKit
 
-/// Locks interface orientation. Pilot flight allows portrait and landscape; everything else stays portrait.
+/// Locks interface orientation. Solo flight is landscape; result / lobby are portrait.
 enum OrientationLock {
     static var mask: UIInterfaceOrientationMask = .portrait
 

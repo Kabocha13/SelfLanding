@@ -84,8 +84,13 @@ struct BriefingView: View {
             ruleLine
             briefingSection
             ruleLine
-            landingSection
-            ruleLine
+            if game.isSolo {
+                hazardSection
+                ruleLine
+            } else {
+                landingSection
+                ruleLine
+            }
             crewStatusSection
         }
         .background(paper)
@@ -128,8 +133,19 @@ struct BriefingView: View {
     private var identitySection: some View {
         VStack(spacing: 0) {
             formRow("CALLSIGN / コールサイン", mission.callsign, prominent: true)
-            formRow("ROLE / 役割", game.role.displayName.uppercased())
-            formRow("DIFFICULTY / 難易度", mission.difficulty.displayName)
+            if game.isSolo {
+                if let arr = mission.arrivalAirport {
+                    formRow("到着空港", "\(arr.name)（\(arr.code)）")
+                }
+                formRow(
+                    "着陸滑走路",
+                    "\(mission.runway.name) / \(headingLabel(mission.runway.headingDeg))°",
+                    showDivider: false
+                )
+            } else {
+                formRow("ROLE / 役割", game.role.displayName.uppercased())
+                formRow("DIFFICULTY / 難易度", mission.difficulty.displayName, showDivider: false)
+            }
         }
     }
 
@@ -152,11 +168,35 @@ struct BriefingView: View {
         .padding(.vertical, 14)
     }
 
+    private var hazardSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionTitle("特殊ハザード")
+
+            ForEach(mission.scenarioID?.hazardNotes ?? [], id: \.self) { note in
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text("!")
+                        .font(Theme.caption.weight(.bold))
+                        .foregroundStyle(Theme.alertRed.opacity(0.85))
+                        .frame(width: 22, alignment: .center)
+                    Text(note)
+                        .font(Theme.caption)
+                        .foregroundStyle(ink)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 14)
+    }
+
     private var landingSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            sectionTitle("着陸の条件")
+            sectionTitle(game.isSolo ? "クリア条件" : "着陸の条件")
 
-            Text("着陸許可のあと、次をすべて満たす")
+            Text(game.isSolo
+                 ? "到着空港で次をすべて満たして着陸"
+                 : "着陸許可のあと、次をすべて満たす")
                 .font(Theme.caption)
                 .foregroundStyle(inkMuted)
 
@@ -180,10 +220,14 @@ struct BriefingView: View {
 
     private var crewStatusSection: some View {
         HStack(spacing: 16) {
-            crewStamp("CREW 1 / 自分", ready: game.localReady)
-            crewStamp("CREW 2 / 相手", ready: game.remoteReady)
+            if game.isSolo {
+                crewStamp("PILOT / 自分", ready: game.localReady)
+            } else {
+                crewStamp("CREW 1 / 自分", ready: game.localReady)
+                crewStamp("CREW 2 / 相手", ready: game.remoteReady)
+            }
             Spacer()
-            if game.localReady && game.remoteReady {
+            if game.localReady && (game.isSolo || game.remoteReady) {
                 stampBadge("CLEARED", color: Theme.accent)
             }
         }
@@ -223,7 +267,7 @@ struct BriefingView: View {
         }
     }
 
-    private func formRow(_ label: String, _ value: String, prominent: Bool = false) -> some View {
+    private func formRow(_ label: String, _ value: String, prominent: Bool = false, showDivider: Bool = true) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(label)
                 .font(Theme.caption2)
@@ -238,7 +282,9 @@ struct BriefingView: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
         .overlay(alignment: .bottom) {
-            ruleLine.padding(.horizontal, 18)
+            if showDivider {
+                ruleLine.padding(.horizontal, 18)
+            }
         }
     }
 
@@ -279,7 +325,9 @@ struct BriefingView: View {
             HStack(spacing: 8) {
                 Image(systemName: game.localReady ? "hourglass" : "checkmark.seal")
                     .font(Theme.callout.weight(.semibold))
-                Text(game.localReady ? "相手の準備待ち…" : "準備完了 — SIGN OFF")
+                Text(game.localReady
+                      ? (game.isSolo ? "発進準備中…" : "相手の準備待ち…")
+                      : "準備完了 — SIGN OFF")
                     .font(Theme.subheadline.weight(.bold))
                     .tracking(0.5)
             }
@@ -305,24 +353,39 @@ struct BriefingView: View {
 
     private var checklist: [String] {
         let minAlt = Int(mission.minEnrouteAltitudeFt)
-        let minAltRule = "空港から10kmより手前は高度 \(minAlt) ft 以上"
+        if game.isSolo {
+            let arrRwy = mission.runway.name
+            let arrHdg = headingLabel(mission.runway.headingDeg)
+            return [
+                "着陸は \(arrRwy)（針路 \(arrHdg)°）。直線進入だけでは合わせられないことがある",
+                "破線の最終進入に合わせて着陸",
+            ] + landingChecklist
+        }
+        let approachRule = "空港から10kmより手前は高度 \(minAlt) ft 以上"
         if game.role == .pilot {
             return [
                 "円で旋回・上下降、右のレバーで速度を変える",
                 "管制の指示どおり飛ぶ",
-                "\(minAltRule)を保つ",
+                "\(approachRule)を保つ",
                 "着陸許可後、車輪とフラップを出して空港へ",
             ]
         }
         return [
             "針路・高度・速度を送り、空港へ誘導する",
-            "\(minAltRule)を保たせる",
+            "\(approachRule)を保たせる",
             "近づいたら「着陸許可を出す」ボタンを押す",
         ]
     }
 
     private var landingChecklist: [String] {
         let heading = headingLabel(mission.runway.headingDeg)
+        if game.isSolo {
+            return [
+                "着陸円の中に入る",
+                "針路 \(heading)°（±25°）に合わせる",
+                "高度 1200 ft 未満、速度 175 kt 未満",
+            ]
+        }
         if game.role == .pilot {
             return [
                 "管制から着陸許可をもらう",

@@ -3,7 +3,7 @@ import SwiftUI
 enum AppRoute: Equatable {
     case home
     case multiplayer(Role)
-    case demo
+    case solo(ScenarioID)
 }
 
 struct RootView: View {
@@ -21,7 +21,7 @@ struct RootView: View {
             case .home:
                 HomeView(
                     onSelectRole: { role in route = .multiplayer(role) },
-                    onDemo: { route = .demo },
+                    onSelectSolo: { scenario in route = .solo(scenario) },
                     difficulty: Binding(
                         get: { selectedDifficulty },
                         set: { difficultyRaw = $0.rawValue }
@@ -31,8 +31,8 @@ struct RootView: View {
                 MultiplayerHostView(role: role, difficulty: selectedDifficulty) {
                     route = .home
                 }
-            case .demo:
-                DemoHostView(difficulty: selectedDifficulty) {
+            case .solo(let scenario):
+                SoloHostView(scenarioID: scenario) {
                     route = .home
                 }
             }
@@ -70,8 +70,7 @@ struct MultiplayerHostView: View {
                 )
             } else {
                 PairingView(
-                    role: role,
-                    connectionState: session.connectionState,
+                    session: session,
                     onCancel: {
                         session.shutdown()
                         onExit()
@@ -91,67 +90,42 @@ struct MultiplayerHostView: View {
     }
 }
 
-struct DemoHostView: View {
-    let difficulty: Difficulty
+/// Single-device solo scenario host (no Multipeer).
+struct SoloHostView: View {
+    let scenarioID: ScenarioID
     let onExit: () -> Void
-    @State private var pilot: GameCoordinator?
-    @State private var atc: GameCoordinator?
-    @State private var showPilot = true
 
-    var body: some View {
-        Group {
-            if let pilot, let atc {
-                ZStack {
-                    GameShellView(
-                        game: showPilot ? pilot : atc,
-                        connectionLost: false,
-                        onExit: {
-                            pilot.stop()
-                            atc.stop()
-                            onExit()
-                        }
-                    )
-                    VStack {
-                        HStack {
-                            Spacer()
-                            Button {
-                                showPilot.toggle()
-                            } label: {
-                                Label(
-                                    showPilot ? "管制官画面へ" : "パイロット画面へ",
-                                    systemImage: "arrow.left.arrow.right"
-                                )
-                                .font(Theme.caption.weight(.bold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(.ultraThinMaterial)
-                                .clipShape(Capsule())
-                            }
-                            .padding()
-                        }
-                        Spacer()
-                    }
-                }
-            } else {
-                ProgressView("デモ起動中…")
-                    .tint(Theme.accent)
-                    .foregroundStyle(.white)
-            }
-        }
-        .onAppear { boot() }
-        .onDisappear {
-            pilot?.stop()
-            atc?.stop()
-        }
+    @StateObject private var game: GameCoordinator
+
+    init(scenarioID: ScenarioID, onExit: @escaping () -> Void) {
+        self.scenarioID = scenarioID
+        self.onExit = onExit
+        let mission = SoloScenario.makeMission(id: scenarioID)
+        _game = StateObject(
+            wrappedValue: GameCoordinator(
+                role: .pilot,
+                transport: SoloTransport(),
+                mission: mission,
+                isSolo: true,
+                scenarioID: scenarioID
+            )
+        )
     }
 
-    private func boot() {
-        let hub = LocalLoopbackHub()
-        let pilotTransport = LocalLoopbackTransport(hub: hub)
-        let atcTransport = LocalLoopbackTransport(hub: hub)
-        let mission = Mission(seed: Mission.newSeed(), difficulty: difficulty)
-        pilot = GameCoordinator(role: .pilot, transport: pilotTransport, mission: mission, isDemo: true)
-        atc = GameCoordinator(role: .atc, transport: atcTransport, mission: mission, isDemo: true)
+    var body: some View {
+        GameShellView(
+            game: game,
+            connectionLost: false,
+            onExit: {
+                game.stop()
+                OrientationLock.lockPortrait()
+                onExit()
+            }
+        )
+        .onDisappear {
+            game.stop()
+            OrientationLock.lockPortrait()
+        }
     }
 }
 
@@ -159,6 +133,7 @@ struct GameShellView: View {
     @ObservedObject var game: GameCoordinator
     var connectionLost: Bool
     let onExit: () -> Void
+    @State private var showRetireConfirm = false
 
     var body: some View {
         ZStack {
@@ -181,6 +156,38 @@ struct GameShellView: View {
                 }
             }
 
+            if game.phase == .playing {
+                VStack {
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button {
+                            showRetireConfirm = true
+                        } label: {
+                            Text("リタイア")
+                                .font(Theme.label(9))
+                                .foregroundStyle(.white.opacity(0.7))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.black.opacity(0.45))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .stroke(Theme.alertRed.opacity(0.55), lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .safeAreaPadding(.top, 4)
+                .padding(.trailing, 10)
+                .allowsHitTesting(!showRetireConfirm)
+            }
+
+            if showRetireConfirm, game.phase == .playing {
+                retireConfirmOverlay
+            }
+
             if connectionLost {
                 Color.black.opacity(0.72).ignoresSafeArea()
                 VStack(spacing: 16) {
@@ -194,6 +201,96 @@ struct GameShellView: View {
                         .tint(Theme.accent)
                 }
                 .foregroundStyle(.white)
+            }
+        }
+        .onChange(of: showRetireConfirm) { _, presented in
+            game.setPausedForUI(presented)
+        }
+        .onAppear { applyOrientation(for: game.phase) }
+        .onChange(of: game.phase) { _, phase in
+            if phase != .playing {
+                showRetireConfirm = false
+                game.setPausedForUI(false)
+            }
+            applyOrientation(for: phase)
+        }
+    }
+
+    private var retireConfirmOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.72)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    showRetireConfirm = false
+                }
+
+            VStack(spacing: 16) {
+                Text("リタイアしますか？")
+                    .font(Theme.title3.weight(.semibold))
+                Text("現在のフライトを中断して結果画面へ移ります。")
+                    .font(Theme.subheadline)
+                    .foregroundStyle(.white.opacity(0.7))
+                    .multilineTextAlignment(.center)
+
+                HStack(spacing: 12) {
+                    Button {
+                        showRetireConfirm = false
+                    } label: {
+                        Text("キャンセル")
+                            .font(Theme.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .foregroundStyle(.white.opacity(0.85))
+                            .background(Color.white.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        showRetireConfirm = false
+                        game.retire()
+                    } label: {
+                        Text("リタイア")
+                            .font(Theme.subheadline.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .foregroundStyle(.white)
+                            .background(Theme.alertRed)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .foregroundStyle(.white)
+            .padding(22)
+            .frame(maxWidth: 360)
+            .background(Theme.instrumentFace)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Color.white.opacity(0.12), lineWidth: 1)
+            )
+            .padding(.horizontal, 28)
+        }
+    }
+
+    private func applyOrientation(for phase: GameCoordinator.Phase) {
+        switch phase {
+        case .result:
+            OrientationLock.lockPortrait()
+        case .playing:
+            if game.isSolo {
+                OrientationLock.lockLandscape()
+            } else if game.role == .pilot {
+                OrientationLock.lockPilotFlight()
+            } else {
+                OrientationLock.lockPortrait()
+            }
+        case .briefing, .waitingMission:
+            if game.isSolo {
+                OrientationLock.lockLandscape()
+            } else {
+                OrientationLock.lockPortrait()
             }
         }
     }

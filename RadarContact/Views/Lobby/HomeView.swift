@@ -2,7 +2,7 @@ import SwiftUI
 
 struct HomeView: View {
     let onSelectRole: (Role) -> Void
-    let onDemo: () -> Void
+    let onSelectSolo: (ScenarioID) -> Void
     @Binding var difficulty: Difficulty
     @State private var selectedRole: Role = .pilot
     @State private var showGuide = false
@@ -26,14 +26,16 @@ struct HomeView: View {
                         roleSelect
                         primaryCTA
                         difficultyRow
+                        soloSection
                         guideSection
-                        demoLink
                     }
                     .padding(.horizontal, 24)
                     .padding(.top, 28)
                     .padding(.bottom, 48)
                 }
             }
+            .scrollDisabled(false)
+            .scrollBounceBehavior(.basedOnSize)
         }
         .foregroundStyle(.white)
     }
@@ -204,22 +206,22 @@ struct HomeView: View {
         .animation(.easeInOut(duration: 0.2), value: selectedRole)
     }
 
-    // MARK: - Demo
+    // MARK: - Solo
 
-    private var demoLink: some View {
-        Button(action: onDemo) {
-            HStack(spacing: 8) {
-                Image(systemName: "rectangle.split.2x1")
+    private var soloSection: some View {
+        Button {
+            onSelectSolo(.solo)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "airplane")
+                    .font(Theme.display(18, weight: .semibold))
+                    .foregroundStyle(Theme.lcdAmber)
+                Text("ソロモード")
                     .font(Theme.subheadline.weight(.semibold))
-                Text("1台でデモする")
-                    .font(Theme.subheadline.weight(.semibold))
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(Theme.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.3))
+                    .foregroundStyle(.white.opacity(0.85))
             }
-            .foregroundStyle(.white.opacity(0.75))
-            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
         }
         .buttonStyle(.plain)
     }
@@ -420,7 +422,7 @@ private struct RoleTutorial: View {
             ]
         }
         return [
-            "相手に「パイロット」を選んでもらい、接続する",
+            "相手に「パイロット」を選んでもらい、表示されたコードを伝える",
             "ブリーフィングで「準備完了」を押す",
             "レーダーを見て針路・高度・速度を送り、パイロットを空港へ誘導する",
             "近づいたら「着陸許可を出す」。車輪とフラップが出ているかも声かけする",
@@ -450,57 +452,265 @@ private struct RoleTutorial: View {
 // MARK: - Pairing
 
 struct PairingView: View {
-    let role: Role
-    let connectionState: MultipeerSession.ConnectionState
+    @ObservedObject var session: MultipeerSession
     let onCancel: () -> Void
 
+    @State private var codeDigits = ""
+    @FocusState private var codeFieldFocused: Bool
+
+    private var role: Role { session.role }
+    private var accent: Color { role == .pilot ? Theme.cyan : Theme.magenta }
+    private var codeReady: Bool { MultipeerSession.isValidPairCode(codeDigits) }
+    private var isWaitingForCode: Bool { session.connectionState == .waitingForCode }
+
     var body: some View {
-        ZStack {
-            RadarScopeBackground(accent: role == .pilot ? Theme.cyan : Theme.magenta)
-                .ignoresSafeArea()
+        NavigationStack {
+            ZStack {
+                RadarScopeBackground(accent: accent)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        codeFieldFocused = false
+                    }
 
-            VStack(spacing: 28) {
-                Spacer()
-                Image(systemName: role == .pilot ? "airplane" : "antenna.radiowaves.left.and.right")
-                    .font(Theme.display(52, weight: .medium))
-                    .foregroundStyle(role == .pilot ? Theme.cyan : Theme.magenta)
-                    .symbolEffect(.pulse, isActive: connectionState != .connected)
+                VStack(spacing: 24) {
+                    Spacer(minLength: 12)
 
-                VStack(spacing: 8) {
-                    Text(role.displayName)
-                        .font(Theme.display(28, weight: .bold))
-                    Text(statusText)
-                        .font(Theme.subheadline)
-                        .foregroundStyle(.white.opacity(0.55))
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 32)
+                    Image(systemName: role == .pilot ? "airplane" : "antenna.radiowaves.left.and.right")
+                        .font(Theme.display(48, weight: .medium))
+                        .foregroundStyle(accent)
+                        .symbolEffect(
+                            .pulse,
+                            isActive: session.connectionState == .searching
+                                || session.connectionState == .connecting
+                        )
+
+                    VStack(spacing: 8) {
+                        Text(role.displayName)
+                            .font(Theme.display(28, weight: .bold))
+                        Text(statusText)
+                            .font(Theme.subheadline)
+                            .foregroundStyle(.white.opacity(0.55))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 28)
+                    }
+
+                    connectionBadge
+
+                    pairCodePanel
+                        .padding(.horizontal, 28)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        tip("相手の端末で「\(role.opposite.displayName)」を選んでください")
+                        tip(role == .atc
+                            ? "表示中の4桁をパイロットに伝えてください"
+                            : "管制官が表示した4桁を入力してください")
+                        tip("Bluetooth を ON にしてください（機内モード可）")
+                    }
+                    .padding(.horizontal, 32)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        codeFieldFocused = false
+                    }
+
+                    Spacer(minLength: 12)
+
+                    Button {
+                        codeFieldFocused = false
+                        onCancel()
+                    } label: {
+                        Text("キャンセル")
+                            .font(Theme.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.alertRed)
+                    }
+                    .padding(.bottom, 36)
                 }
-
-                connectionBadge
-
-                VStack(alignment: .leading, spacing: 10) {
-                    tip("相手の端末で「\(role.opposite.displayName)」を選んでください")
-                    tip("Bluetooth を ON にしてください（機内モード可）")
-                    tip("両方ともこのアプリを開いたままにしてください")
-                }
-                .padding(.horizontal, 32)
-
-                Spacer()
-                Button("キャンセル", action: onCancel)
-                    .font(Theme.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.alertRed)
-                    .padding(.bottom, 40)
+                .foregroundStyle(.white)
             }
-            .foregroundStyle(.white)
+            .toolbar(.hidden, for: .navigationBar)
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完了") {
+                        codeFieldFocused = false
+                    }
+                    .font(Theme.subheadline.weight(.semibold))
+                    .foregroundStyle(accent)
+                }
+            }
+        }
+        .onAppear {
+            if role == .atc {
+                beginATCWithRandomCodeIfNeeded()
+            } else if let existing = session.pairCode {
+                codeDigits = existing
+            }
+        }
+        .onChange(of: codeDigits) { _, newValue in
+            guard role == .pilot else { return }
+            let normalized = MultipeerSession.normalizedPairCode(newValue)
+            if normalized != newValue {
+                codeDigits = normalized
+            }
+            if normalized.count == MultipeerSession.pairCodeLength {
+                codeFieldFocused = false
+            }
         }
     }
 
+    private var pairCodePanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(role == .atc ? "ペアコード" : "ペアコードを入力")
+                .font(Theme.label(11))
+                .tracking(1.2)
+                .foregroundStyle(.white.opacity(0.4))
+
+            codeDigitRow
+
+            if role == .atc {
+                if session.connectionState != .connected {
+                    rerollATCCodeButton
+                }
+            } else if isWaitingForCode {
+                confirmCodeButton
+            } else if session.connectionState != .connected {
+                changeCodeButton
+            }
+        }
+        .padding(14)
+        .background(Color.black.opacity(0.28))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+        )
+    }
+
+    private var codeDigitRow: some View {
+        HStack(spacing: 10) {
+            ForEach(0..<MultipeerSession.pairCodeLength, id: \.self) { index in
+                codeDigitCell(at: index)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard role == .pilot, isWaitingForCode else { return }
+            codeFieldFocused = true
+        }
+        .overlay {
+            if role == .pilot {
+                TextField("", text: $codeDigits)
+                    .keyboardType(.numberPad)
+                    .textContentType(.oneTimeCode)
+                    .focused($codeFieldFocused)
+                    .opacity(0.01)
+                    .disabled(!isWaitingForCode)
+            }
+        }
+    }
+
+    private func codeDigitCell(at index: Int) -> some View {
+        let char = digit(at: index)
+        let isFocused = codeFieldFocused && index == codeDigits.count
+        let strokeColor: Color = isFocused ? accent.opacity(0.8) : Color.white.opacity(0.08)
+        let textColor: Color = char.isEmpty ? .white.opacity(0.2) : accent
+
+        return Text(char.isEmpty ? "·" : char)
+            .font(Theme.instrument(28, weight: .bold))
+            .foregroundStyle(textColor)
+            .frame(maxWidth: .infinity)
+            .frame(height: 56)
+            .background(Color.white.opacity(0.06))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(strokeColor, lineWidth: 1)
+            )
+    }
+
+    private var confirmCodeButton: some View {
+        Button {
+            guard session.startMatching(withCode: codeDigits) else { return }
+            codeFieldFocused = false
+        } label: {
+            Text("このコードで接続")
+                .font(Theme.caption.weight(.bold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .foregroundStyle(codeReady ? .black : .white.opacity(0.35))
+                .background(codeReady ? accent : Color.white.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!codeReady)
+    }
+
+    private var changeCodeButton: some View {
+        Button {
+            session.resetPairCode()
+            codeDigits = ""
+            codeFieldFocused = true
+        } label: {
+            Text("コードを変更")
+                .font(Theme.caption.weight(.semibold))
+                .foregroundStyle(accent.opacity(0.85))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var rerollATCCodeButton: some View {
+        Button {
+            beginATCWithRandomCode(force: true)
+        } label: {
+            Text("別のコードにする")
+                .font(Theme.caption.weight(.semibold))
+                .foregroundStyle(accent.opacity(0.85))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func beginATCWithRandomCodeIfNeeded() {
+        if let existing = session.pairCode {
+            codeDigits = existing
+            return
+        }
+        beginATCWithRandomCode(force: false)
+    }
+
+    private func beginATCWithRandomCode(force: Bool) {
+        guard role == .atc else { return }
+        if force {
+            session.resetPairCode()
+        }
+        guard let code = session.startMatchingWithRandomCode() else {
+            if let existing = session.pairCode {
+                codeDigits = existing
+            }
+            return
+        }
+        codeDigits = code
+        codeFieldFocused = false
+    }
+
+    private func digit(at index: Int) -> String {
+        guard index < codeDigits.count else { return "" }
+        let i = codeDigits.index(codeDigits.startIndex, offsetBy: index)
+        return String(codeDigits[i])
+    }
+
     private var statusText: String {
-        switch connectionState {
+        switch session.connectionState {
+        case .waitingForCode:
+            return role == .atc
+                ? "ペアコードを準備しています…"
+                : "ペアコードを入力してください"
         case .searching:
             return role == .atc
-                ? "パイロットからの接続を待っています…"
-                : "管制官を探しています…"
+                ? "このコードでパイロットを待っています…"
+                : "同じコードの管制官を探しています…"
         case .connecting:
             return "接続中…"
         case .connected:
@@ -517,6 +727,13 @@ struct PairingView: View {
                 .frame(width: 8, height: 8)
             Text(badgeLabel)
                 .font(Theme.instrument(12))
+            if let code = session.pairCode, session.connectionState != .waitingForCode {
+                Text("·")
+                    .foregroundStyle(.white.opacity(0.3))
+                Text(code)
+                    .font(Theme.instrument(12, weight: .bold))
+                    .foregroundStyle(accent)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -526,7 +743,8 @@ struct PairingView: View {
     }
 
     private var dotColor: Color {
-        switch connectionState {
+        switch session.connectionState {
+        case .waitingForCode: return .white.opacity(0.35)
         case .searching: return Theme.amber
         case .connecting: return Theme.cyan
         case .connected: return Theme.accent
@@ -535,7 +753,8 @@ struct PairingView: View {
     }
 
     private var badgeLabel: String {
-        switch connectionState {
+        switch session.connectionState {
+        case .waitingForCode: return "入力待ち"
         case .searching: return "検索中"
         case .connecting: return "接続中"
         case .connected: return "接続完了"

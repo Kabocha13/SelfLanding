@@ -6,6 +6,8 @@ struct CockpitHeaderBar: View {
     let simTime: Double
     let clearedToLand: Bool
     var compact: Bool = false
+    var isSolo: Bool = false
+    var onGround: Bool = false
 
     var body: some View {
         Group {
@@ -30,6 +32,9 @@ struct CockpitHeaderBar: View {
                     .foregroundStyle(Theme.lcdGreen)
             }
 
+            if isSolo, onGround {
+                annunciatorLamp("地上", active: true, color: Theme.cyan)
+            }
             if clearedToLand {
                 annunciatorLamp("着陸", active: true, color: Theme.accent)
             }
@@ -48,6 +53,11 @@ struct CockpitHeaderBar: View {
 
     private var compactBody: some View {
         HStack {
+            if isSolo {
+                Text("ソロ")
+                    .font(Theme.label(8))
+                    .foregroundStyle(Theme.cyan.opacity(0.7))
+            }
             Spacer(minLength: 0)
             Text(formatSimTime(simTime))
                 .font(Theme.instrument(12, weight: .bold))
@@ -71,6 +81,9 @@ struct CockpitAnnunciatorBar: View {
                     if warnings.contains(.gearSpeed) { annunciatorLamp("車輪速度", active: true, color: Theme.alertRed) }
                     if warnings.contains(.storm) { annunciatorLamp("雷雲内", active: true, color: Theme.magenta) }
                     if warnings.contains(.turbulence) { annunciatorLamp("乱気流", active: true, color: Theme.amber) }
+                    if warnings.contains(.windShear) { annunciatorLamp("強風", active: true, color: Theme.alertRed) }
+                    if warnings.contains(.birdStrike) { annunciatorLamp("バード", active: true, color: Theme.alertRed) }
+                    if warnings.contains(.damage) { annunciatorLamp("損傷", active: true, color: Theme.amber) }
                     if warnings.contains(.fuel) { annunciatorLamp("燃料少", active: true, color: Theme.alertRed) }
                 }
                 .padding(.horizontal, 2)
@@ -172,10 +185,12 @@ struct CockpitTapeGauge: View {
                             lineWidth: major ? 1.5 : 1
                         )
                         if major {
+                            let digits = "\(Int(tick))".count
+                            let tickFont: CGFloat = digits >= 5 ? 7 : 8
                             let text = Text("\(Int(tick))")
-                                .font(Theme.instrument(8))
+                                .font(Theme.instrument(tickFont))
                                 .foregroundStyle(.white.opacity(0.45))
-                            context.draw(text, at: CGPoint(x: 8, y: y), anchor: .leading)
+                            context.draw(text, at: CGPoint(x: 4, y: y), anchor: .leading)
                         }
                         tick += step
                     }
@@ -185,16 +200,22 @@ struct CockpitTapeGauge: View {
                 VStack(spacing: 0) {
                     Rectangle()
                         .fill(accent.opacity(0.15))
-                        .frame(height: 22)
+                        .frame(height: 24)
                         .overlay(
                             HStack(spacing: 1) {
                                 Text("\(Int(value))")
-                                    .font(Theme.instrument(compactFont ? 13 : 15, weight: .bold))
+                                    .font(Theme.instrument(bugFontSize, weight: .bold))
                                     .foregroundStyle(accent)
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.55)
                                 Text(unit)
                                     .font(Theme.instrument(7))
                                     .foregroundStyle(accent.opacity(0.6))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
                             }
+                            .padding(.horizontal, 2)
                         )
                         .overlay(
                             Rectangle()
@@ -214,7 +235,12 @@ struct CockpitTapeGauge: View {
         }
     }
 
-    private var compactFont: Bool { step >= 200 }
+    private var bugFontSize: CGFloat {
+        let digits = "\(Int(value))".count
+        if digits >= 5 { return 11 }
+        if step >= 200 { return 13 }
+        return 15
+    }
 }
 
 struct CockpitVSIGauge: View {
@@ -280,6 +306,7 @@ private struct VSIGaugeBezel: ViewModifier {
 
 struct CockpitHeadingStrip: View {
     let headingDeg: Double
+    var accent: Color = Theme.amber
 
     var body: some View {
         GeometryReader { geo in
@@ -321,23 +348,23 @@ struct CockpitHeadingStrip: View {
                 // Lubber line + readout
                 VStack(spacing: 0) {
                     Triangle()
-                        .fill(Theme.amber)
+                        .fill(accent)
                         .frame(width: 10, height: 6)
                     Rectangle()
-                        .fill(Theme.amber)
+                        .fill(accent)
                         .frame(width: 2, height: geo.size.height - 20)
                 }
                 .position(x: center, y: geo.size.height / 2)
 
                 Text("\(headingLabel(headingDeg))°")
                     .font(Theme.instrument(14, weight: .bold))
-                    .foregroundStyle(Theme.amber)
+                    .foregroundStyle(accent)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(Theme.instrumentFace.opacity(0.9))
                     .overlay(
                         RoundedRectangle(cornerRadius: 2)
-                            .stroke(Theme.amber.opacity(0.5), lineWidth: 1)
+                            .stroke(accent.opacity(0.5), lineWidth: 1)
                     )
                     .position(x: center, y: geo.size.height - 10)
             }
@@ -716,6 +743,7 @@ struct CockpitFuelPanel: View {
     let onShare: () -> Void
     var compact: Bool = false
     var vertical: Bool = false
+    var hideShare: Bool = false
 
     var body: some View {
         Group {
@@ -728,7 +756,9 @@ struct CockpitFuelPanel: View {
             }
         }
         .cockpitBezel(cornerRadius: compact || vertical ? 6 : 8)
-        .accessibilityLabel("燃料 \(Int(fuelPct))パーセント、管制官へ共有")
+        .accessibilityLabel(hideShare
+            ? "燃料 \(Int(fuelPct))パーセント"
+            : "燃料 \(Int(fuelPct))パーセント、管制官へ共有")
     }
 
     private var standardBody: some View {
@@ -748,13 +778,15 @@ struct CockpitFuelPanel: View {
 
             fuelBar(height: 8)
 
-            Text(lastSharedPct.map { "共有済 \($0)%" } ?? "未共有")
-                .font(Theme.caption2)
-                .foregroundStyle(.white.opacity(0.35))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+            if !hideShare {
+                Text(lastSharedPct.map { "共有済 \($0)%" } ?? "未共有")
+                    .font(Theme.caption2)
+                    .foregroundStyle(.white.opacity(0.35))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
 
-            fuelShareButton(compact: false)
+                fuelShareButton(compact: false)
+            }
         }
         .padding(10)
     }
@@ -776,12 +808,14 @@ struct CockpitFuelPanel: View {
 
             fuelBar(height: 4)
 
-            Text(lastSharedPct.map { "済\($0)%" } ?? "未")
-                .font(Theme.label(7))
-                .foregroundStyle(.white.opacity(0.32))
-                .lineLimit(1)
+            if !hideShare {
+                Text(lastSharedPct.map { "済\($0)%" } ?? "未")
+                    .font(Theme.label(7))
+                    .foregroundStyle(.white.opacity(0.32))
+                    .lineLimit(1)
 
-            fuelShareButton(compact: true)
+                fuelShareButton(compact: true)
+            }
         }
         .padding(.horizontal, 5)
         .padding(.vertical, 4)
@@ -818,13 +852,15 @@ struct CockpitFuelPanel: View {
             }
             .frame(maxHeight: .infinity)
 
-            Text(lastSharedPct.map { "済\($0)%" } ?? "未")
-                .font(Theme.label(7))
-                .foregroundStyle(.white.opacity(0.32))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+            if !hideShare {
+                Text(lastSharedPct.map { "済\($0)%" } ?? "未")
+                    .font(Theme.label(7))
+                    .foregroundStyle(.white.opacity(0.32))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
 
-            fuelShareButton(compact: true)
+                fuelShareButton(compact: true)
+            }
         }
         .padding(.horizontal, 5)
         .padding(.vertical, 6)
@@ -872,71 +908,64 @@ struct CockpitInfoPanel: View {
     private let logLimit = 12
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Image(systemName: "info.circle")
-                    .font(Theme.caption)
-                    .foregroundStyle(Theme.cyan.opacity(0.6))
-                Text("情報")
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text("DATALINK")
                     .font(Theme.label(9))
-                    .tracking(0.5)
-                    .foregroundStyle(Theme.cyan.opacity(0.7))
-                Spacer()
+                    .tracking(1.4)
+                    .foregroundStyle(Theme.lcdGreen.opacity(0.55))
+                Rectangle()
+                    .fill(Theme.lcdGreen.opacity(0.18))
+                    .frame(height: 1)
             }
-
-            Rectangle()
-                .fill(Theme.cyan.opacity(0.2))
-                .frame(height: 1)
+            .padding(.bottom, 10)
 
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 0) {
                     if let displayed = displayedInstruction {
                         instructionBlock(displayed.instruction, status: displayed.status)
                     }
 
                     if game.clearedToLand {
-                        infoRow(
+                        tapeLine(
+                            mark: "OK",
+                            markColor: Theme.lcdGreen,
                             title: "着陸許可",
                             detail: game.aircraftSystems.isLandingConfigured
-                                ? "着陸条件を確認してください"
-                                : "車輪とフラップを展開してください",
-                            tone: .good
+                                ? "着陸条件を確認"
+                                : "車輪とフラップを展開",
+                            titleColor: Theme.lcdGreen
                         )
                     }
 
                     let warnings = activeWarningMessages(game.activeWarnings)
-                    if !warnings.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("注意")
-                                .font(Theme.label(8))
-                                .foregroundStyle(.white.opacity(0.35))
-                            ForEach(warnings, id: \.self) { message in
-                                infoRow(title: message, detail: nil, tone: .warn)
-                            }
-                        }
+                    ForEach(warnings, id: \.self) { message in
+                        tapeLine(
+                            mark: "WRN",
+                            markColor: Theme.lcdAmber,
+                            title: message,
+                            detail: nil,
+                            titleColor: Theme.lcdAmber
+                        )
                     }
 
                     let logs = Array(game.flightLog.suffix(logLimit).reversed())
-                    if !logs.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            if !warnings.isEmpty || displayedInstruction != nil || game.clearedToLand {
-                                Text("履歴")
-                                    .font(Theme.label(8))
-                                    .foregroundStyle(.white.opacity(0.35))
-                                    .padding(.top, 2)
-                            }
-                            ForEach(logs) { entry in
-                                infoRow(title: entry.title, detail: entry.detail, tone: entry.tone)
-                            }
-                        }
+                    ForEach(logs) { entry in
+                        tapeLine(
+                            mark: toneMark(entry.tone),
+                            markColor: toneColor(entry.tone).opacity(0.7),
+                            title: entry.title,
+                            detail: entry.detail,
+                            titleColor: .white.opacity(0.72)
+                        )
                     }
 
                     if displayedInstruction == nil && warnings.isEmpty && logs.isEmpty && !game.clearedToLand {
-                        Text("情報なし")
-                            .font(Theme.caption)
-                            .foregroundStyle(.white.opacity(0.35))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
+                        Text("NO MSG")
+                            .font(Theme.instrument(12))
+                            .foregroundStyle(Theme.lcdGreen.opacity(0.28))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 16)
                     }
                 }
             }
@@ -946,6 +975,7 @@ struct CockpitInfoPanel: View {
                     title: "指示を拒否",
                     isActive: false,
                     accent: Theme.alertRed,
+                    isEnabled: !game.activeWarnings.contains(.storm),
                     isAction: true,
                     action: {
                         if let current = game.inbox.first {
@@ -953,6 +983,7 @@ struct CockpitInfoPanel: View {
                         }
                     }
                 )
+                .padding(.top, 10)
             }
         }
         .padding(12)
@@ -974,28 +1005,59 @@ struct CockpitInfoPanel: View {
 
     private func instructionBlock(_ instruction: Instruction, status: InstructionDisplayStatus) -> some View {
         let color = status.color
-        return VStack(alignment: .leading, spacing: 6) {
-            Text(instruction.text)
-                .font(Theme.instrument(15, weight: .bold))
-                .foregroundStyle(color)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(status.mark)
+                    .font(Theme.instrument(9, weight: .bold))
+                    .foregroundStyle(color)
+                    .frame(width: 28, alignment: .leading)
+                Text(instruction.text)
+                    .font(Theme.instrument(15, weight: .bold))
+                    .foregroundStyle(color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             if status == .pending, game.inbox.count > 1 {
-                Text("+\(game.inbox.count - 1) 件待機中")
-                    .font(Theme.caption2)
-                    .foregroundStyle(color.opacity(0.65))
+                Text("  +\(game.inbox.count - 1) QUEUED")
+                    .font(Theme.instrument(10))
+                    .foregroundStyle(color.opacity(0.55))
+            }
+
+            Rectangle()
+                .fill(color.opacity(0.25))
+                .frame(height: 1)
+                .padding(.top, 6)
+                .padding(.bottom, 4)
+        }
+        .padding(.bottom, 4)
+    }
+
+    private func tapeLine(
+        mark: String,
+        markColor: Color,
+        title: String,
+        detail: String?,
+        titleColor: Color
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(mark)
+                .font(Theme.instrument(9, weight: .bold))
+                .foregroundStyle(markColor)
+                .frame(width: 28, alignment: .leading)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(Theme.instrument(12, weight: .semibold))
+                    .foregroundStyle(titleColor)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(Theme.instrument(10))
+                        .foregroundStyle(.white.opacity(0.4))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 8)
-        .background(color.opacity(0.12))
-        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .stroke(color.opacity(0.55), lineWidth: 1)
-        )
+        .padding(.vertical, 4)
     }
 
     private enum InstructionDisplayStatus {
@@ -1010,29 +1072,23 @@ struct CockpitInfoPanel: View {
             case .rejected: return Theme.alertRed
             }
         }
-    }
 
-    private func infoRow(title: String, detail: String?, tone: FlightLogTone) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(Theme.caption.weight(.bold))
-                .foregroundStyle(toneColor(tone))
-            if let detail, !detail.isEmpty {
-                Text(detail)
-                    .font(Theme.caption2)
-                    .foregroundStyle(.white.opacity(0.55))
-                    .fixedSize(horizontal: false, vertical: true)
+        var mark: String {
+            switch self {
+            case .pending: return "ATC"
+            case .acknowledged: return "ACK"
+            case .rejected: return "UNB"
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(toneColor(tone).opacity(0.1))
-        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .stroke(toneColor(tone).opacity(0.35), lineWidth: 1)
-        )
+    }
+
+    private func toneMark(_ tone: FlightLogTone) -> String {
+        switch tone {
+        case .good: return "OK"
+        case .warn: return "WRN"
+        case .bad: return "BAD"
+        case .neutral: return "MSG"
+        }
     }
 
     private func toneColor(_ tone: FlightLogTone) -> Color {
@@ -1052,6 +1108,9 @@ struct CockpitInfoPanel: View {
         if warnings.contains(.gearSpeed) { messages.append("車輪の速度制限を超過") }
         if warnings.contains(.storm) { messages.append("雷雲内 — 通信途絶") }
         if warnings.contains(.turbulence) { messages.append("乱気流 — 機体が揺れています") }
+        if warnings.contains(.windShear) { messages.append("強風") }
+        if warnings.contains(.birdStrike) { messages.append("バードストライク影響中") }
+        if warnings.contains(.damage) { messages.append("機体損傷 — 操作性が低下") }
         if warnings.contains(.fuel) { messages.append("燃料が少ない") }
         return messages
     }

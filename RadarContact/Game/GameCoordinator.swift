@@ -6,17 +6,34 @@ import os.log
 private let log = Logger(subsystem: "com.shimoda.RadarContact", category: "game")
 
 struct ATCLogEntry: Identifiable {
-    let instruction: Instruction
+    enum Kind {
+        case sent(Instruction)
+        case notice(text: String, isAlert: Bool)
+    }
+
+    let id: UUID
     let time: Double
+    let kind: Kind
     var response: PilotResponse?
 
-    var id: UUID { instruction.id }
-}
+    init(instruction: Instruction, time: Double) {
+        self.id = instruction.id
+        self.time = time
+        self.kind = .sent(instruction)
+        self.response = nil
+    }
 
-struct ATCBanner: Identifiable, Equatable {
-    let id = UUID()
-    let text: String
-    let isAlert: Bool
+    init(notice text: String, isAlert: Bool, time: Double) {
+        self.id = UUID()
+        self.time = time
+        self.kind = .notice(text: text, isAlert: isAlert)
+        self.response = nil
+    }
+
+    var instruction: Instruction? {
+        if case .sent(let instruction) = kind { return instruction }
+        return nil
+    }
 }
 
 /// Owns per-game state for both roles. The pilot device runs the simulation
@@ -32,6 +49,8 @@ final class GameCoordinator: ObservableObject {
 
     let role: Role
     let isDemo: Bool
+    let isSolo: Bool
+    let scenarioID: ScenarioID?
     private let transport: GameTransport
     private let localDifficultyPreference: Difficulty
     private var remoteDifficultyPreference: Difficulty?
@@ -53,12 +72,25 @@ final class GameCoordinator: ObservableObject {
     @Published var flightControls = ManualFlightControls()
     @Published var aircraftSystems = AircraftSystems()
     @Published private(set) var lastSharedFuelPct: Int?
+    /// Solo ground roll: false until rotate/liftoff. Co-op starts airborne.
+    @Published private(set) var isAirborne = true
+    /// Live storm nudge offsets for solo nav map.
+    @Published private(set) var stormOffsets: [SIMD2<Double>] = []
+    /// Solo: live score preview (0…10000), updated each tick.
+    @Published private(set) var liveSoloScore = 0
+    /// Solo cabin: seatbelt fastened (着).
+    @Published private(set) var seatbeltFastened = true
+    /// Solo: “まもなく着陸” call is still within the 60s bonus window.
+    @Published private(set) var landingAnnouncePending = false
+    /// Solo: meal PA uses left (max 3).
+    @Published private(set) var mealAnnounceRemaining = 3
+    /// Solo: meal PA is in its 3s judgment window.
+    @Published private(set) var mealJudgmentPending = false
 
     // ATC side
     @Published private(set) var latestSnapshot: AircraftSnapshot?
     @Published private(set) var trail: [SIMD2<Double>] = []
     @Published private(set) var atcLog: [ATCLogEntry] = []
-    @Published private(set) var banner: ATCBanner?
     @Published private(set) var nearMissTotal = 0
     @Published private(set) var landingClearanceAcknowledged = false
     @Published private(set) var sharedFuelPct: Int?
@@ -75,7 +107,6 @@ final class GameCoordinator: ObservableObject {
     private var tickTimer: Timer?
     private var lastTickDate: Date?
     private var tickCounter = 0
-    private var bannerDismissTask: Task<Void, Never>?
     private var contactTimeoutTask: Task<Void, Never>?
 
     private var instructionsTotal = 0
@@ -87,6 +118,9 @@ final class GameCoordinator: ObservableObject {
     private var wasInStorm = false
     private var fuelLowLogged = false
     private var wasTurbulence = false
+    private var wasWindShear = false
+    private var lastBirdStrikeCount = 0
+    private var didLogLiftoff = false
 
     // Idle weather events (pilot-authoritative)
     private var lastFlightControls = ManualFlightControls()
@@ -95,8 +129,17 @@ final class GameCoordinator: ObservableObject {
     private var lastAtcActivitySimTime = 0.0
     private var idleThresholdSec = Double.random(in: 7...10)
     private var nextIdleEventAfterSimTime = 25.0
+    private var nextSoloStormNudgeSimTime = 6.0
     private var stormOffsetSamples: [StormOffsetSample] = []
     private var lastStormSampleSimTime = -1.0
+    /// Solo cabin-announce score accumulator.
+    private var announcePts = 0.0
+    private var landingAnnounceAt: Double?
+    private var mealAnnounceUsesLeft = 3
+    private var mealJudgmentEndsAt: Double?
+    private var mealJudgmentHadShake = false
+    /// When true, the sim tick yields so modal UI stays responsive.
+    private var isPausedForUI = false
 
     // Debug switches (set via launch arguments, e.g. -timeScale 4 -autopilot 1)
     private let timeScale: Double
@@ -108,11 +151,15 @@ final class GameCoordinator: ObservableObject {
         transport: GameTransport,
         mission: Mission? = nil,
         difficulty: Difficulty = .normal,
-        isDemo: Bool = false
+        isDemo: Bool = false,
+        isSolo: Bool = false,
+        scenarioID: ScenarioID? = nil
     ) {
         self.role = role
         self.transport = transport
         self.isDemo = isDemo
+        self.isSolo = isSolo || mission?.isSoloScenario == true || scenarioID != nil
+        self.scenarioID = scenarioID ?? mission?.scenarioID
         let preference = mission?.difficulty ?? difficulty
         self.localDifficultyPreference = preference
         self.difficulty = preference
@@ -126,6 +173,10 @@ final class GameCoordinator: ObservableObject {
         if let mission {
             self.mission = mission
             phase = .briefing
+        } else if let scenarioID, role == .pilot {
+            let m = SoloScenario.makeMission(id: scenarioID)
+            self.mission = m
+            phase = .briefing
         } else if role == .pilot, isDemo {
             let m = Mission(seed: Mission.newSeed(), difficulty: self.difficulty)
             self.mission = m
@@ -138,7 +189,7 @@ final class GameCoordinator: ObservableObject {
             self?.handle(message)
         }
 
-        if !isDemo, mission == nil {
+        if !isDemo, !self.isSolo, mission == nil {
             after(0.3) { [weak self] in
                 self?.sendDifficultyPreference()
             }
@@ -147,17 +198,93 @@ final class GameCoordinator: ObservableObject {
         if autoReady, phase == .briefing {
             after(1.0) { [weak self] in self?.setReady() }
         }
-        log.info("coordinator init role=\(role.rawValue) demo=\(isDemo) difficulty=\(self.difficulty.rawValue)")
+        log.info("coordinator init role=\(role.rawValue) demo=\(isDemo) solo=\(self.isSolo) difficulty=\(self.difficulty.rawValue)")
     }
 
     func stop() {
         tickTimer?.invalidate()
         tickTimer = nil
-        bannerDismissTask?.cancel()
         contactTimeoutTask?.cancel()
         UIApplication.shared.isIdleTimerDisabled = false
         transport.onMessage = nil
         transport.shutdown()
+    }
+
+    /// Pause / resume the flight loop while a blocking UI (e.g. retire confirm) is up.
+    func setPausedForUI(_ paused: Bool) {
+        guard isPausedForUI != paused else { return }
+        isPausedForUI = paused
+        if !paused {
+            lastTickDate = Date()
+        }
+    }
+
+    /// Abort the current flight without changing cockpit layout.
+    func retire() {
+        guard phase == .playing else { return }
+        isPausedForUI = false
+        let outcome = GameOutcome.crashed(.retired)
+        let stats: GameStats
+        if let sim = simulator {
+            let t = sim.state.simTime
+            appendLog(
+                time: t,
+                title: "リタイア",
+                detail: "フライトを中断した",
+                tone: .bad,
+                position: sim.state.position
+            )
+            finalizeLandingAnnounceBonus(outcome: outcome, flightTime: t)
+            stats = makeStats(from: sim, flightTime: t)
+        } else {
+            appendLog(
+                time: latestSnapshot?.simTime ?? 0,
+                title: "リタイア",
+                detail: "フライトを中断した",
+                tone: .bad,
+                position: latestSnapshot?.position
+            )
+            stats = makeRetireStatsForATC()
+        }
+        transport.send(.gameOver(outcome: outcome, stats: stats), reliable: true)
+        finishLocally(outcome: outcome, stats: stats)
+    }
+
+    private func makeRetireStatsForATC() -> GameStats {
+        var stats = GameStats(
+            flightTime: latestSnapshot?.simTime ?? 0,
+            fuelRemaining: sharedFuelPct.map(Double.init) ?? 0,
+            nearMisses: nearMissTotal,
+            trafficApproaches: nearMissTotal,
+            instructionsTotal: instructionsTotal,
+            wilcoCount: wilcoCount,
+            unableCount: unableCount,
+            compliedCount: compliedCount,
+            difficulty: difficulty,
+            missionSeed: mission?.seed ?? 0,
+            scenarioIDRaw: mission?.scenarioID?.rawValue,
+            callsign: mission?.callsign ?? "",
+            runwayName: mission?.runway.name ?? "",
+            runwayHeadingDeg: mission?.runway.headingDeg ?? 0,
+            runwayX: mission?.runway.threshold.x ?? 0,
+            runwayY: mission?.runway.threshold.y ?? 0,
+            finalHeadingDeg: latestSnapshot?.headingDeg ?? 0,
+            finalAltitudeFt: latestSnapshot?.altitudeFt ?? 0,
+            finalSpeedKt: latestSnapshot?.speedKt ?? 0,
+            distanceToAirportM: {
+                guard let mission, let snap = latestSnapshot else { return 0 }
+                return Geo.distance(snap.position, mission.runway.threshold)
+            }(),
+            timeline: flightLog,
+            trackPath: trail.map { TrackPoint($0, t: latestSnapshot?.simTime ?? 0) },
+            mountains: (mission?.mountains ?? []).map {
+                MapHazard(id: $0.id, position: $0.center, radiusM: $0.radiusM)
+            },
+            storms: (mission?.storms ?? []).enumerated().map { index, storm in
+                MapHazard(id: index, position: storm.center(at: latestSnapshot?.simTime ?? 0), radiusM: storm.radiusM)
+            }
+        )
+        return stats
     }
 
     // MARK: - Briefing
@@ -170,7 +297,12 @@ final class GameCoordinator: ObservableObject {
     }
 
     private func tryBegin() {
-        guard phase == .briefing, localReady, remoteReady else { return }
+        guard phase == .briefing, localReady else { return }
+        if isSolo {
+            startPlaying()
+            return
+        }
+        guard remoteReady else { return }
         if role == .pilot {
             transport.send(.begin)
             startPlaying()
@@ -181,21 +313,28 @@ final class GameCoordinator: ObservableObject {
         guard let mission else { return }
         phase = .playing
         UIApplication.shared.isIdleTimerDisabled = true
-        log.info("phase playing role=\(self.role.rawValue) seed=\(mission.seed)")
+        log.info("phase playing role=\(self.role.rawValue) seed=\(mission.seed) solo=\(self.isSolo)")
         guard role == .pilot else { return }
 
         let sim = FlightSimulator(mission: mission)
         simulator = sim
         flightControls = sim.controls
-        aircraftSystems = AircraftSystems()
+        aircraftSystems = sim.systems
+        clearedToLand = false
+        isAirborne = sim.hasLiftedOff
         pilotState = sim.state
+        stormOffsets = sim.stormOffsets
         lastTickDate = Date()
         tickCounter = 0
+        let startTitle = mission.startOnGround ? "離陸準備" : "離陸"
+        let startDetail = mission.startOnGround
+            ? "滑走路 — \(mission.callsign)"
+            : "フライト開始 \(mission.callsign)\(mission.arrivalAirport.map { " → \($0.name)" } ?? "")"
         flightLog = [
             FlightLogEntry(
                 time: 0,
-                title: "離陸",
-                detail: "フライト開始 \(mission.callsign)",
+                title: startTitle,
+                detail: startDetail,
                 tone: .neutral,
                 position: mission.startPosition
             )
@@ -204,12 +343,16 @@ final class GameCoordinator: ObservableObject {
         wasInStorm = false
         fuelLowLogged = false
         wasTurbulence = false
+        wasWindShear = false
+        lastBirdStrikeCount = 0
+        didLogLiftoff = !mission.startOnGround
         lastFlightControls = flightControls
         lastAircraftSystems = aircraftSystems
         lastPilotActivitySimTime = 0
         lastAtcActivitySimTime = 0
         idleThresholdSec = Double.random(in: 7...10)
         nextIdleEventAfterSimTime = 25.0
+        nextSoloStormNudgeSimTime = 6.0
         stormOffsetSamples = [StormOffsetSample(t: 0, offsets: Array(repeating: .zero, count: mission.storms.count))]
         lastStormSampleSimTime = 0
         tickTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
@@ -223,17 +366,28 @@ final class GameCoordinator: ObservableObject {
 
     private func tick() {
         guard phase == .playing, let sim = simulator else { return }
+        guard !isPausedForUI else { return }
         let now = Date()
         let dt = min(0.1, now.timeIntervalSince(lastTickDate ?? now)) * timeScale
         lastTickDate = now
 
         notePilotInputIfNeeded(simTime: sim.state.simTime)
 
+        // Keep gear down on the runway (player cannot stow before liftoff).
+        if !sim.hasLiftedOff {
+            aircraftSystems.gearDown = true
+        }
+
         sim.controls = flightControls
         sim.systems = aircraftSystems
         sim.clearedToLand = clearedToLand
         let out = sim.tick(dt: dt)
+        // Sim may force gear down while on ground
+        if !sim.hasLiftedOff {
+            aircraftSystems.gearDown = true
+        }
         pilotState = sim.state
+        isAirborne = sim.hasLiftedOff
         activeWarnings = out.warnings
 
         tickCounter += 1
@@ -252,13 +406,47 @@ final class GameCoordinator: ObservableObject {
         }
         wasTurbulence = inTurbulence
 
+        let inWindShear = out.warnings.contains(.windShear)
+        if inWindShear && !wasWindShear {
+            appendLog(time: t, title: "強風", detail: "機体が煽られている — 姿勢を保て", tone: .bad, position: sim.state.position)
+        }
+        wasWindShear = inWindShear
+
+        if sim.birdStrikeCount > lastBirdStrikeCount {
+            lastBirdStrikeCount = sim.birdStrikeCount
+            appendLog(
+                time: t,
+                title: "バードストライク",
+                detail: String(format: "損傷 %.0f%% — 推力低下と燃料リーク", sim.state.damagePct),
+                tone: .bad,
+                position: sim.state.position
+            )
+        }
+
+        if !didLogLiftoff, sim.hasLiftedOff {
+            didLogLiftoff = true
+            appendLog(
+                time: t,
+                title: "離陸",
+                detail: "ギアアップ可 — \(mission?.arrivalAirport?.name ?? "到着空港")へ向かう",
+                tone: .good,
+                position: sim.state.position
+            )
+        }
+
         if out.warnings.contains(.fuel), !fuelLowLogged {
             fuelLowLogged = true
             appendLog(time: t, title: "燃料警告", detail: "残燃料 25% 未満", tone: .warn, position: sim.state.position)
         }
 
         maybeFireIdleWeatherEvent(sim: sim, inStorm: inStorm)
+        maybeNudgeSoloStorms(sim: sim)
         sampleStormOffsetsIfNeeded(sim: sim, animating: out.stormOffsetsAnimating)
+        stormOffsets = sim.stormOffsets
+        if isSolo {
+            updateSoloAnnounceScoring(sim: sim, dt: dt, shaking: inStorm || inTurbulence || inWindShear)
+            refreshLiveSoloScore(from: sim)
+        }
 
         if tickCounter % 3 == 0, !inStorm {
             var sharedWarnings = out.warnings
@@ -273,15 +461,21 @@ final class GameCoordinator: ObservableObject {
             for event in out.events {
                 transport.send(.event(event), reliable: true)
                 switch event {
-                case .nearMiss(let total):
+                case .nearMiss(_, let callsign, let distanceM, let altDiffFt):
+                    let distanceText: String
+                    if distanceM >= 1000 {
+                        distanceText = String(format: "距離 %.1f km", distanceM / 1000)
+                    } else {
+                        distanceText = String(format: "距離 %.0f m", distanceM)
+                    }
                     appendLog(
                         time: t,
-                        title: "ニアミス",
-                        detail: "\(total)回目の接近",
+                        title: "他機接近 \(callsign)",
+                        detail: String(format: "%@ · 高度差 %.0f ft", distanceText, altDiffFt),
                         tone: .bad,
                         position: sim.state.position
                     )
-                case .stormShift, .turbulence:
+                case .stormShift, .turbulence, .birdStrike, .windShear:
                     break
                 }
             }
@@ -303,6 +497,7 @@ final class GameCoordinator: ObservableObject {
                 tone: outcome.isWin ? .good : .bad,
                 position: sim.state.position
             )
+            finalizeLandingAnnounceBonus(outcome: outcome, flightTime: t)
             let stats = makeStats(from: sim, flightTime: t)
             transport.send(.gameOver(outcome: outcome, stats: stats), reliable: true)
             finishLocally(outcome: outcome, stats: stats)
@@ -323,20 +518,13 @@ final class GameCoordinator: ObservableObject {
         guard !inStorm else { return }
 
         let pilotIdle = (t - lastPilotActivitySimTime) >= idleThresholdSec
-        let atcIdle = (t - lastAtcActivitySimTime) >= idleThresholdSec
+        let atcIdle = isSolo || (t - lastAtcActivitySimTime) >= idleThresholdSec
         guard pilotIdle && atcIdle else { return }
 
         let preferStorm = Bool.random()
         let nearApproach = Geo.distance(sim.state.position, sim.mission.runway.threshold) <= sim.mission.approachSafeRadiusM
 
         if preferStorm, !sim.mission.storms.isEmpty, sim.nudgeRandomStorm() {
-            appendLog(
-                time: t,
-                title: "天候変化",
-                detail: "雷雲セルが移動している",
-                tone: .warn,
-                position: sim.state.position
-            )
             transport.send(.event(.stormShift), reliable: true)
             sampleStormOffsets(sim: sim, force: true)
         } else if !nearApproach {
@@ -351,13 +539,6 @@ final class GameCoordinator: ObservableObject {
             transport.send(.event(.turbulence), reliable: true)
         } else if !sim.mission.storms.isEmpty, sim.nudgeRandomStorm() {
             // Near approach: prefer storm shift over turbulence
-            appendLog(
-                time: t,
-                title: "天候変化",
-                detail: "雷雲セルが移動している",
-                tone: .warn,
-                position: sim.state.position
-            )
             transport.send(.event(.stormShift), reliable: true)
             sampleStormOffsets(sim: sim, force: true)
         } else {
@@ -368,6 +549,19 @@ final class GameCoordinator: ObservableObject {
         lastAtcActivitySimTime = t
         idleThresholdSec = Double.random(in: 7...10)
         nextIdleEventAfterSimTime = t + 18
+    }
+
+    /// Solo: rare gentle course changes on top of continuous slow wander (in the sim).
+    private func maybeNudgeSoloStorms(sim: FlightSimulator) {
+        guard isSolo else { return }
+        let t = sim.state.simTime
+        guard t >= nextSoloStormNudgeSimTime else { return }
+        nextSoloStormNudgeSimTime = t + Double.random(in: 45...75)
+        guard !sim.mission.storms.isEmpty else { return }
+
+        if sim.nudgeRandomStorm(distance: 400...1_200) {
+            sampleStormOffsets(sim: sim, force: true)
+        }
     }
 
     private func sampleStormOffsetsIfNeeded(sim: FlightSimulator, animating: Bool) {
@@ -402,12 +596,14 @@ final class GameCoordinator: ObservableObject {
             flightTime: flightTime,
             fuelRemaining: sim.state.fuelPct,
             nearMisses: sim.nearMissCount,
+            trafficApproaches: sim.trafficApproachCount,
             instructionsTotal: instructionsTotal,
             wilcoCount: wilcoCount,
             unableCount: unableCount,
             compliedCount: compliedCount,
             difficulty: mission.difficulty,
             missionSeed: mission.seed,
+            scenarioIDRaw: mission.scenarioID?.rawValue,
             callsign: mission.callsign,
             runwayName: mission.runway.name,
             runwayHeadingDeg: mission.runway.headingDeg,
@@ -417,6 +613,10 @@ final class GameCoordinator: ObservableObject {
             finalAltitudeFt: sim.state.altitudeFt,
             finalSpeedKt: sim.state.speedKt,
             distanceToAirportM: Geo.distance(sim.state.position, mission.runway.threshold),
+            birdStrikeCount: sim.birdStrikeCount,
+            peakDamagePct: sim.peakDamagePct,
+            roughAirSec: sim.roughAirSec,
+            windShearEventCount: sim.windShearEventCount,
             timeline: flightLog,
             trackPath: trackPath,
             mountains: mission.mountains.map {
@@ -425,7 +625,8 @@ final class GameCoordinator: ObservableObject {
             storms: mission.storms.enumerated().map { index, storm in
                 MapHazard(id: index, position: storm.center(at: midTime), radiusM: storm.radiusM)
             },
-            stormOffsetSamples: finalizedStormSamples(sim: sim)
+            stormOffsetSamples: finalizedStormSamples(sim: sim),
+            announcePts: announcePts
         )
     }
 
@@ -450,6 +651,7 @@ final class GameCoordinator: ObservableObject {
     // MARK: - Pilot actions
 
     func shareFuel() {
+        guard !isSolo else { return }
         guard role == .pilot,
               phase == .playing,
               !activeWarnings.contains(.storm),
@@ -468,13 +670,171 @@ final class GameCoordinator: ObservableObject {
         lastPilotActivitySimTime = pilotState?.simTime ?? lastPilotActivitySimTime
     }
 
+    /// Solo cabin PA: meal service (max 3). Score resolves after a 3s calm/shake check.
+    func announceMeal() {
+        guard isSolo, phase == .playing, let t = pilotState?.simTime else { return }
+        guard mealAnnounceUsesLeft > 0, mealJudgmentEndsAt == nil else { return }
+        mealAnnounceUsesLeft -= 1
+        mealAnnounceRemaining = mealAnnounceUsesLeft
+        mealJudgmentEndsAt = t + 3
+        mealJudgmentHadShake = isCabinShaking
+        mealJudgmentPending = true
+        appendLog(
+            time: t,
+            title: "機内食 提供開始",
+            detail: "3秒判定（残\(mealAnnounceUsesLeft)回）",
+            tone: .neutral,
+            position: pilotState?.position
+        )
+        if let sim = simulator { refreshLiveSoloScore(from: sim) }
+    }
+
+    /// Solo cabin PA: toggle seatbelt sign on/off.
+    func toggleSeatbeltAnnounce() {
+        if seatbeltFastened {
+            announceSeatbeltOff()
+        } else {
+            announceSeatbeltOn()
+        }
+    }
+
+    /// Solo cabin PA: fasten seatbelts.
+    func announceSeatbeltOn() {
+        guard isSolo, phase == .playing, let t = pilotState?.simTime else { return }
+        seatbeltFastened = true
+        appendLog(time: t, title: "着用指示", detail: "シートベルト", tone: .neutral, position: pilotState?.position)
+    }
+
+    /// Solo cabin PA: seatbelts may be removed.
+    func announceSeatbeltOff() {
+        guard isSolo, phase == .playing, let t = pilotState?.simTime else { return }
+        seatbeltFastened = false
+        appendLog(time: t, title: "任意着用", detail: "シートベルト", tone: .warn, position: pilotState?.position)
+    }
+
+    /// Solo cabin PA: prepare for landing (+900 within 60s, −900 if the window expires).
+    func announceLandingSoon() {
+        guard isSolo, phase == .playing, let t = pilotState?.simTime else { return }
+        landingAnnounceAt = t
+        landingAnnouncePending = true
+        appendLog(time: t, title: "まもなく着陸", detail: "1分以内の着陸で +900／超過で −900", tone: .neutral, position: pilotState?.position)
+        if let sim = simulator { refreshLiveSoloScore(from: sim) }
+    }
+
+    private var isCabinShaking: Bool {
+        activeWarnings.contains(.turbulence)
+            || activeWarnings.contains(.storm)
+            || activeWarnings.contains(.windShear)
+    }
+
+    private func updateSoloAnnounceScoring(sim: FlightSimulator, dt: Double, shaking: Bool) {
+        if seatbeltFastened {
+            // Calm: −1/s. Shaking: no seatbelt wear penalty.
+            if !shaking {
+                announcePts -= 1.0 * dt
+            }
+        } else if shaking {
+            announcePts -= 3.2 * dt
+        }
+
+        if let end = mealJudgmentEndsAt {
+            if shaking {
+                mealJudgmentHadShake = true
+            }
+            if sim.state.simTime >= end {
+                mealJudgmentEndsAt = nil
+                mealJudgmentPending = false
+                if mealJudgmentHadShake {
+                    announcePts -= 100
+                    appendLog(
+                        time: sim.state.simTime,
+                        title: "機内食提供ミス",
+                        detail: "揺れあり — −100",
+                        tone: .bad,
+                        position: sim.state.position
+                    )
+                } else {
+                    announcePts += 100
+                    appendLog(
+                        time: sim.state.simTime,
+                        title: "機内食 提供完了",
+                        detail: "穏やか — +100",
+                        tone: .good,
+                        position: sim.state.position
+                    )
+                }
+            }
+        }
+
+        if let at = landingAnnounceAt {
+            let elapsed = sim.state.simTime - at
+            landingAnnouncePending = elapsed <= 60
+            if elapsed > 60 {
+                landingAnnounceAt = nil
+                landingAnnouncePending = false
+                announcePts -= 900
+                appendLog(
+                    time: sim.state.simTime,
+                    title: "誤着陸アナウンス",
+                    detail: "予告から1分超過 — −900",
+                    tone: .bad,
+                    position: sim.state.position
+                )
+            }
+        } else {
+            landingAnnouncePending = false
+        }
+    }
+
+    private func finalizeLandingAnnounceBonus(outcome: GameOutcome, flightTime: Double) {
+        guard outcome.isWin, let at = landingAnnounceAt, flightTime - at <= 60 else {
+            landingAnnouncePending = false
+            return
+        }
+        announcePts += 900
+        landingAnnounceAt = nil
+        landingAnnouncePending = false
+        appendLog(
+            time: flightTime,
+            title: "まもなく着陸",
+            detail: "予告どおり着陸 — +900",
+            tone: .good,
+            position: pilotState?.position
+        )
+    }
+
+    private func refreshLiveSoloScore(from sim: FlightSimulator) {
+        guard isSolo else {
+            liveSoloScore = 0
+            return
+        }
+        let mission = sim.mission
+        let stats = GameStats(
+            flightTime: sim.state.simTime,
+            fuelRemaining: sim.state.fuelPct,
+            nearMisses: sim.nearMissCount,
+            trafficApproaches: sim.trafficApproachCount,
+            difficulty: mission.difficulty,
+            missionSeed: mission.seed,
+            scenarioIDRaw: mission.scenarioID?.rawValue,
+            birdStrikeCount: sim.birdStrikeCount,
+            peakDamagePct: sim.peakDamagePct,
+            roughAirSec: sim.roughAirSec,
+            windShearEventCount: sim.windShearEventCount,
+            announcePts: announcePts
+        )
+        liveSoloScore = stats.soloScore(outcome: .landed)
+    }
+
     /// Manual reject for flight directives only.
     func rejectInstruction(_ instruction: Instruction) {
+        guard !activeWarnings.contains(.storm) else { return }
         guard instruction.kind.isFlightDirective else { return }
         respond(to: instruction, with: .unable)
     }
 
     func respond(to instruction: Instruction, with response: PilotResponse) {
+        guard !activeWarnings.contains(.storm) else { return }
         guard instruction.kind.isFlightDirective else { return }
         guard let idx = inbox.firstIndex(of: instruction) else { return }
         inbox.remove(at: idx)
@@ -506,6 +866,7 @@ final class GameCoordinator: ObservableObject {
 
     private func receiveLandingClearance(_ instruction: Instruction) {
         lastAtcActivitySimTime = pilotState?.simTime ?? lastAtcActivitySimTime
+        guard !activeWarnings.contains(.storm) else { return }
         guard !clearedToLand else {
             transport.send(.response(id: instruction.id, response: .wilco))
             return
@@ -524,7 +885,7 @@ final class GameCoordinator: ObservableObject {
     // MARK: - ATC actions
 
     func sendInstruction(kind: InstructionKind, value: Int) {
-        guard phase == .playing else { return }
+        guard phase == .playing, !radarContactLost else { return }
         if kind == .clearedToLand, landingClearanceSent { return }
         let instruction = Instruction(kind: kind, value: value)
         if kind.isFlightDirective {
@@ -535,7 +896,7 @@ final class GameCoordinator: ObservableObject {
     }
 
     var landingClearanceSent: Bool {
-        atcLog.contains { $0.instruction.kind == .clearedToLand }
+        atcLog.contains { $0.instruction?.kind == .clearedToLand }
     }
 
     // MARK: - Result / restart
@@ -552,17 +913,27 @@ final class GameCoordinator: ObservableObject {
     }
 
     private func tryRestart() {
-        guard phase == .result, localRestartRequested, remoteRestartRequested, let seed = restartSeed else { return }
-        if let remote = remoteDifficultyPreference {
-            difficulty = [localDifficultyPreference, remote].randomElement() ?? localDifficultyPreference
+        guard phase == .result, localRestartRequested else { return }
+        if !isSolo {
+            guard remoteRestartRequested, let seed = restartSeed else { return }
+            if let remote = remoteDifficultyPreference {
+                difficulty = [localDifficultyPreference, remote].randomElement() ?? localDifficultyPreference
+            }
+            resetForNewGame(seed: seed)
+        } else {
+            guard let seed = restartSeed else { return }
+            resetForNewGame(seed: seed)
         }
-        resetForNewGame(seed: seed)
     }
 
     private func resetForNewGame(seed: UInt64) {
         tickTimer?.invalidate()
         tickTimer = nil
-        mission = Mission(seed: seed, difficulty: difficulty)
+        if let scenarioID {
+            mission = SoloScenario.makeMission(id: scenarioID, seed: seed)
+        } else {
+            mission = Mission(seed: seed, difficulty: difficulty)
+        }
         phase = .briefing
         localReady = false
         remoteReady = false
@@ -572,6 +943,7 @@ final class GameCoordinator: ObservableObject {
         remoteDifficultyPreference = nil
         simulator = nil
         pilotState = nil
+        stormOffsets = []
         activeWarnings = []
         inbox = []
         clearedToLand = false
@@ -580,7 +952,6 @@ final class GameCoordinator: ObservableObject {
         latestSnapshot = nil
         trail = []
         atcLog = []
-        banner = nil
         nearMissTotal = 0
         landingClearanceAcknowledged = false
         sharedFuelPct = nil
@@ -598,14 +969,29 @@ final class GameCoordinator: ObservableObject {
         wasInStorm = false
         fuelLowLogged = false
         wasTurbulence = false
+        wasWindShear = false
+        lastBirdStrikeCount = 0
+        didLogLiftoff = false
+        isAirborne = true
         lastFlightControls = ManualFlightControls()
         lastAircraftSystems = AircraftSystems()
         lastPilotActivitySimTime = 0
         lastAtcActivitySimTime = 0
         idleThresholdSec = Double.random(in: 7...10)
         nextIdleEventAfterSimTime = 25.0
+        nextSoloStormNudgeSimTime = 6.0
         stormOffsetSamples = []
         lastStormSampleSimTime = -1
+        announcePts = 0
+        landingAnnounceAt = nil
+        mealAnnounceUsesLeft = 3
+        mealJudgmentEndsAt = nil
+        mealJudgmentHadShake = false
+        liveSoloScore = 0
+        seatbeltFastened = true
+        landingAnnouncePending = false
+        mealAnnounceRemaining = 3
+        mealJudgmentPending = false
         flightControls = ManualFlightControls()
         aircraftSystems = AircraftSystems()
         if autoReady {
@@ -669,10 +1055,11 @@ final class GameCoordinator: ObservableObject {
             guard role == .atc, phase == .playing else { return }
             let reported = clamp(percent, 0, 100)
             sharedFuelPct = reported
-            showBanner(ATCBanner(text: "パイロットから燃料情報を受信: \(reported)%", isAlert: false))
+            appendATCNotice("燃料情報を受信: \(reported)%", isAlert: false)
 
         case .instruction(let instruction):
             guard role == .pilot, phase == .playing else { return }
+            guard !activeWarnings.contains(.storm) else { return }
             lastAtcActivitySimTime = pilotState?.simTime ?? lastAtcActivitySimTime
             if instruction.kind == .clearedToLand {
                 receiveLandingClearance(instruction)
@@ -693,9 +1080,9 @@ final class GameCoordinator: ObservableObject {
 
         case .response(let id, let response):
             guard role == .atc else { return }
-            if let idx = atcLog.firstIndex(where: { $0.instruction.id == id }) {
+            if let idx = atcLog.firstIndex(where: { $0.instruction?.id == id }) {
                 atcLog[idx].response = response
-                if response == .wilco, atcLog[idx].instruction.kind == .clearedToLand {
+                if response == .wilco, atcLog[idx].instruction?.kind == .clearedToLand {
                     landingClearanceAcknowledged = true
                 }
             }
@@ -703,13 +1090,21 @@ final class GameCoordinator: ObservableObject {
         case .event(let event):
             guard role == .atc else { return }
             switch event {
-            case .nearMiss(let total):
+            case .nearMiss(let total, let callsign, let distanceM, _):
                 nearMissTotal = total
-                showBanner(ATCBanner(text: "ニアミス発生!(\(total)回目)", isAlert: true))
+                let distanceText: String
+                if distanceM >= 1000 {
+                    distanceText = String(format: "%.1f km", distanceM / 1000)
+                } else {
+                    distanceText = String(format: "%.0f m", distanceM)
+                }
+                appendATCNotice("他機接近 \(callsign)（\(distanceText)）", isAlert: true)
             case .stormShift:
-                showBanner(ATCBanner(text: "天候変化: 雷雲が移動しています", isAlert: true))
+                break
             case .turbulence:
-                showBanner(ATCBanner(text: "乱気流発生 — 針路・高度の再指示を", isAlert: true))
+                appendATCNotice("乱気流発生 — 針路・高度の再指示を", isAlert: true)
+            case .birdStrike, .windShear:
+                break
             }
 
         case .gameOver(let outcome, let stats):
@@ -730,7 +1125,7 @@ final class GameCoordinator: ObservableObject {
     }
 
     private func resolveDifficultyIfReady() {
-        guard !isDemo, let remote = remoteDifficultyPreference else { return }
+        guard !isDemo, !isSolo, let remote = remoteDifficultyPreference else { return }
         guard role == .pilot, mission == nil, phase == .waitingMission else { return }
 
         difficulty = [localDifficultyPreference, remote].randomElement() ?? localDifficultyPreference
@@ -748,14 +1143,10 @@ final class GameCoordinator: ObservableObject {
         }
     }
 
-    private func showBanner(_ newBanner: ATCBanner) {
-        banner = newBanner
-        bannerDismissTask?.cancel()
-        bannerDismissTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
-            guard !Task.isCancelled else { return }
-            self?.banner = nil
-        }
+    private func appendATCNotice(_ text: String, isAlert: Bool) {
+        atcLog.append(
+            ATCLogEntry(notice: text, isAlert: isAlert, time: latestSnapshot?.simTime ?? 0)
+        )
     }
 
     private func appendLog(
@@ -790,7 +1181,9 @@ final class GameCoordinator: ObservableObject {
         contactTimeoutTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 900_000_000)
             guard !Task.isCancelled, let self, self.phase == .playing else { return }
+            guard !self.radarContactLost else { return }
             self.radarContactLost = true
+            self.appendATCNotice("通信途絶 — 雷雲内のため指示・通信不可", isAlert: true)
         }
     }
 
