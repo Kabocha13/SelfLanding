@@ -1,0 +1,556 @@
+import SwiftUI
+
+struct HomeView: View {
+    let onSelectRole: (Role) -> Void
+    let onDemo: () -> Void
+    @Binding var difficulty: Difficulty
+    @State private var selectedRole: Role = .pilot
+    @State private var showGuide = false
+    @Namespace private var difficultyNS
+
+    private var accent: Color { selectedRole == .pilot ? Theme.cyan : Theme.magenta }
+
+    var body: some View {
+        ZStack {
+            RadarScopeBackground(accent: accent)
+                .ignoresSafeArea()
+                .animation(.easeInOut(duration: 0.45), value: selectedRole)
+
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 0) {
+                    hero
+                        .padding(.top, 28)
+                        .padding(.horizontal, 24)
+
+                    VStack(spacing: 22) {
+                        roleSelect
+                        primaryCTA
+                        difficultyRow
+                        guideSection
+                        demoLink
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.top, 28)
+                    .padding(.bottom, 48)
+                }
+            }
+        }
+        .foregroundStyle(.white)
+    }
+
+    // MARK: - Hero
+
+    private var hero: some View {
+        Text("RADAR CONTACT")
+            .font(Theme.display(34))
+            .tracking(2)
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - Role
+
+    private var roleSelect: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionLabel("役割を選ぶ")
+
+            HStack(spacing: 12) {
+                roleTile(
+                    role: .pilot,
+                    icon: "airplane",
+                    line: "操縦する",
+                    color: Theme.cyan
+                )
+                roleTile(
+                    role: .atc,
+                    icon: "antenna.radiowaves.left.and.right",
+                    line: "誘導する",
+                    color: Theme.magenta
+                )
+            }
+        }
+    }
+
+    private func roleTile(role: Role, icon: String, line: String, color: Color) -> some View {
+        let selected = selectedRole == role
+        return Button {
+            withAnimation(.easeInOut(duration: 0.22)) {
+                selectedRole = role
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 18) {
+                Image(systemName: icon)
+                    .font(Theme.display(26, weight: .semibold))
+                    .foregroundStyle(selected ? color : .white.opacity(0.45))
+                    .symbolEffect(.bounce, value: selected)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(role.displayName)
+                        .font(Theme.display(18, weight: .bold))
+                    Text(line)
+                        .font(Theme.caption)
+                        .foregroundStyle(selected ? .white.opacity(0.7) : .white.opacity(0.35))
+                }
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(selected ? color.opacity(0.14) : Color.white.opacity(0.04))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(selected ? color.opacity(0.85) : Color.white.opacity(0.08), lineWidth: selected ? 1.5 : 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - CTA
+
+    private var primaryCTA: some View {
+        Button {
+            onSelectRole(selectedRole)
+        } label: {
+            HStack(spacing: 10) {
+                Text("\(selectedRole.displayName)で始める")
+                    .font(Theme.headline)
+                Spacer()
+                Image(systemName: "arrow.right")
+                    .font(Theme.callout.weight(.bold))
+            }
+            .foregroundStyle(.black)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 18)
+            .background(accent)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .shadow(color: accent.opacity(0.35), radius: 18, y: 8)
+        }
+        .buttonStyle(.plain)
+        .animation(.easeInOut(duration: 0.25), value: selectedRole)
+    }
+
+    // MARK: - Difficulty
+
+    private var difficultyRow: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionLabel("難易度")
+
+            HStack(spacing: 0) {
+                ForEach(Difficulty.allCases, id: \.self) { level in
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.22)) {
+                            difficulty = level
+                        }
+                    } label: {
+                        Text(level.displayName)
+                            .font(Theme.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .foregroundStyle(difficulty == level ? .black : .white.opacity(0.55))
+                            .background {
+                                if difficulty == level {
+                                    Capsule(style: .continuous)
+                                        .fill(Theme.accent)
+                                        .matchedGeometryEffect(id: "diffPill", in: difficultyNS)
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(4)
+            .background(Color.white.opacity(0.06))
+            .clipShape(Capsule(style: .continuous))
+
+            Text(difficulty.summary)
+                .font(Theme.caption)
+                .foregroundStyle(.white.opacity(0.4))
+        }
+    }
+
+    // MARK: - Guide
+
+    private var guideSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    showGuide.toggle()
+                }
+            } label: {
+                HStack {
+                    Text(selectedRole == .pilot ? "パイロットの遊び方" : "管制官の遊び方")
+                        .font(Theme.subheadline.weight(.semibold))
+                        .foregroundStyle(accent)
+                    Spacer()
+                    Image(systemName: "chevron.down")
+                        .font(Theme.caption.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.4))
+                        .rotationEffect(.degrees(showGuide ? 180 : 0))
+                }
+                .padding(.vertical, 14)
+            }
+            .buttonStyle(.plain)
+
+            if showGuide {
+                RoleTutorial(role: selectedRole, difficulty: difficulty)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(height: 1)
+        }
+        .animation(.easeInOut(duration: 0.2), value: selectedRole)
+    }
+
+    // MARK: - Demo
+
+    private var demoLink: some View {
+        Button(action: onDemo) {
+            HStack(spacing: 8) {
+                Image(systemName: "rectangle.split.2x1")
+                    .font(Theme.subheadline.weight(.semibold))
+                Text("1台でデモする")
+                    .font(Theme.subheadline.weight(.semibold))
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(Theme.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.3))
+            }
+            .foregroundStyle(.white.opacity(0.75))
+            .padding(.vertical, 4)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func sectionLabel(_ text: String) -> some View {
+        Text(text.uppercased())
+            .font(Theme.label(11))
+            .tracking(1.2)
+            .foregroundStyle(.white.opacity(0.35))
+    }
+}
+
+// MARK: - Radar background
+
+private struct RadarScopeBackground: View {
+    let accent: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            let side = max(geo.size.width, geo.size.height) * 1.35
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.03, green: 0.06, blue: 0.09),
+                        Color(red: 0.02, green: 0.03, blue: 0.05),
+                        Color(red: 0.01, green: 0.02, blue: 0.03),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+
+                Circle()
+                    .fill(accent.opacity(0.08))
+                    .frame(width: side * 0.55, height: side * 0.55)
+                    .blur(radius: 60)
+                    .offset(x: geo.size.width * 0.18, y: -geo.size.height * 0.12)
+
+                Canvas { context, size in
+                    let center = CGPoint(x: size.width * 0.72, y: size.height * 0.22)
+                    let maxR = min(size.width, size.height) * 0.78
+
+                    for i in 1...5 {
+                        let r = maxR * CGFloat(i) / 5
+                        var path = Path()
+                        path.addEllipse(in: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
+                        context.stroke(path, with: .color(.white.opacity(0.06)), lineWidth: 1)
+                    }
+
+                    var cross = Path()
+                    cross.move(to: CGPoint(x: center.x - maxR, y: center.y))
+                    cross.addLine(to: CGPoint(x: center.x + maxR, y: center.y))
+                    cross.move(to: CGPoint(x: center.x, y: center.y - maxR))
+                    cross.addLine(to: CGPoint(x: center.x, y: center.y + maxR))
+                    context.stroke(cross, with: .color(.white.opacity(0.05)), lineWidth: 1)
+
+                    let blips: [(CGFloat, CGFloat, CGFloat)] = [
+                        (0.42, -0.55, 3.5),
+                        (-0.28, 0.38, 2.5),
+                        (0.62, 0.18, 2.0),
+                        (-0.55, -0.22, 2.8),
+                    ]
+                    for (dx, dy, r) in blips {
+                        let p = CGPoint(x: center.x + maxR * dx, y: center.y + maxR * dy)
+                        let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
+                        context.fill(Path(ellipseIn: rect), with: .color(accent.opacity(0.55)))
+                    }
+                }
+
+                TimelineView(.animation(minimumInterval: 1 / 30)) { timeline in
+                    let t = timeline.date.timeIntervalSinceReferenceDate
+                    let angle = Angle.degrees((t * 48).truncatingRemainder(dividingBy: 360))
+                    RadarSweep(accent: accent)
+                        .frame(width: side * 0.7, height: side * 0.7)
+                        .rotationEffect(angle)
+                        .position(x: geo.size.width * 0.72, y: geo.size.height * 0.22)
+                        .blendMode(.plusLighter)
+                        .opacity(0.55)
+                }
+
+                LinearGradient(
+                    colors: [.clear, Color(red: 0.02, green: 0.03, blue: 0.05).opacity(0.85), Theme.bg],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: geo.size.height * 0.55)
+                .frame(maxHeight: .infinity, alignment: .bottom)
+            }
+        }
+    }
+}
+
+private struct RadarSweep: View {
+    let accent: Color
+
+    var body: some View {
+        AngularGradient(
+            gradient: Gradient(stops: [
+                .init(color: .clear, location: 0),
+                .init(color: .clear, location: 0.72),
+                .init(color: accent.opacity(0.05), location: 0.85),
+                .init(color: accent.opacity(0.35), location: 0.97),
+                .init(color: accent.opacity(0.7), location: 1.0),
+            ]),
+            center: .center
+        )
+        .mask(Circle())
+    }
+}
+
+// MARK: - Tutorial
+
+private struct RoleTutorial: View {
+    let role: Role
+    let difficulty: Difficulty
+
+    private var accent: Color { role == .pilot ? Theme.cyan : Theme.magenta }
+
+    private var minAlt: Int {
+        switch difficulty {
+        case .easy: return 2200
+        case .normal: return 2500
+        case .hard: return 2800
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(role == .pilot
+                 ? "あなたは外が見えません。管制官の指示どおりに飛んで、着陸を目指します。"
+                 : "あなただけがレーダーを見えます。パイロットへ指示を送り、着陸まで誘導します。")
+                .font(Theme.subheadline)
+                .foregroundStyle(.white.opacity(0.75))
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("手順")
+                    .font(Theme.label(11))
+                    .foregroundStyle(.white.opacity(0.35))
+
+                ForEach(Array(steps.enumerated()), id: \.offset) { index, text in
+                    HStack(alignment: .top, spacing: 10) {
+                        Text("\(index + 1)")
+                            .font(Theme.label(11))
+                            .foregroundStyle(.black)
+                            .frame(width: 20, height: 20)
+                            .background(accent)
+                            .clipShape(Circle())
+                        Text(text)
+                            .font(Theme.subheadline)
+                            .foregroundStyle(.white.opacity(0.78))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(role == .pilot ? "操作" : "レーダーの見方")
+                    .font(Theme.label(11))
+                    .foregroundStyle(.white.opacity(0.35))
+
+                ForEach(tips, id: \.self) { tip in
+                    HStack(alignment: .top, spacing: 8) {
+                        Circle()
+                            .fill(accent)
+                            .frame(width: 5, height: 5)
+                            .padding(.top, 5)
+                        Text(tip)
+                            .font(Theme.caption)
+                            .foregroundStyle(.white.opacity(0.5))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("着陸成功の条件")
+                    .font(Theme.label(11))
+                    .foregroundStyle(.white.opacity(0.35))
+                Text("着陸許可あり／空港の円の中／針路が矢印向き（±25°）／高度1200未満／速度175未満／車輪とフラップを出している")
+                    .font(Theme.caption)
+                    .foregroundStyle(.white.opacity(0.45))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("最低高度 \(minAlt) ft（空港から10kmより手前まで）")
+                    .font(Theme.caption)
+                    .foregroundStyle(Theme.amber.opacity(0.9))
+            }
+        }
+        .padding(.bottom, 16)
+    }
+
+    private var steps: [String] {
+        if role == .pilot {
+            return [
+                "相手に「管制官」を選んでもらい、接続する",
+                "ブリーフィングで「準備完了」を押す",
+                "届いた指示の針路・高度・速度に合わせて操縦する（合えば自動で了解）",
+                "着陸許可が出たら右端「機体」から車輪とフラップを出し、条件を満たして着陸",
+            ]
+        }
+        return [
+            "相手に「パイロット」を選んでもらい、接続する",
+            "ブリーフィングで「準備完了」を押す",
+            "レーダーを見て針路・高度・速度を送り、パイロットを空港へ誘導する",
+            "近づいたら「着陸許可を出す」。車輪とフラップが出ているかも声かけする",
+        ]
+    }
+
+    private var tips: [String] {
+        if role == .pilot {
+            return [
+                "左の円: 左右で旋回、上下で上昇・下降",
+                "右のレバー: 出力＝速度。上昇にも出力が必要",
+                "空港から10kmより手前で最低高度を下回ると墜落します",
+                "無理な指示は「指示を拒否」で返す",
+                "燃料はあなただけが見える。共有すると管制に届く",
+            ]
+        }
+        return [
+            "画面上側が北。緑の円が着陸できる範囲",
+            "矢印の向きが、着陸時に合わせる針路",
+            "空港10km手前までは最低高度以上を保たせ、それより近づいてから下げさせる",
+            "雷雲に入ると通信が途切れ、位置が分からなくなる",
+            "着陸許可は指示ではなく、専用ボタンで出します",
+        ]
+    }
+}
+
+// MARK: - Pairing
+
+struct PairingView: View {
+    let role: Role
+    let connectionState: MultipeerSession.ConnectionState
+    let onCancel: () -> Void
+
+    var body: some View {
+        ZStack {
+            RadarScopeBackground(accent: role == .pilot ? Theme.cyan : Theme.magenta)
+                .ignoresSafeArea()
+
+            VStack(spacing: 28) {
+                Spacer()
+                Image(systemName: role == .pilot ? "airplane" : "antenna.radiowaves.left.and.right")
+                    .font(Theme.display(52, weight: .medium))
+                    .foregroundStyle(role == .pilot ? Theme.cyan : Theme.magenta)
+                    .symbolEffect(.pulse, isActive: connectionState != .connected)
+
+                VStack(spacing: 8) {
+                    Text(role.displayName)
+                        .font(Theme.display(28, weight: .bold))
+                    Text(statusText)
+                        .font(Theme.subheadline)
+                        .foregroundStyle(.white.opacity(0.55))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 32)
+                }
+
+                connectionBadge
+
+                VStack(alignment: .leading, spacing: 10) {
+                    tip("相手の端末で「\(role.opposite.displayName)」を選んでください")
+                    tip("Bluetooth を ON にしてください（機内モード可）")
+                    tip("両方ともこのアプリを開いたままにしてください")
+                }
+                .padding(.horizontal, 32)
+
+                Spacer()
+                Button("キャンセル", action: onCancel)
+                    .font(Theme.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.alertRed)
+                    .padding(.bottom, 40)
+            }
+            .foregroundStyle(.white)
+        }
+    }
+
+    private var statusText: String {
+        switch connectionState {
+        case .searching:
+            return role == .atc
+                ? "パイロットからの接続を待っています…"
+                : "管制官を探しています…"
+        case .connecting:
+            return "接続中…"
+        case .connected:
+            return "接続完了"
+        case .lost:
+            return "接続が切れました。再試行中…"
+        }
+    }
+
+    private var connectionBadge: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 8, height: 8)
+            Text(badgeLabel)
+                .font(Theme.instrument(12))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color.white.opacity(0.06))
+        .clipShape(Capsule())
+        .overlay(Capsule().stroke(Color.white.opacity(0.08), lineWidth: 1))
+    }
+
+    private var dotColor: Color {
+        switch connectionState {
+        case .searching: return Theme.amber
+        case .connecting: return Theme.cyan
+        case .connected: return Theme.accent
+        case .lost: return Theme.alertRed
+        }
+    }
+
+    private var badgeLabel: String {
+        switch connectionState {
+        case .searching: return "検索中"
+        case .connecting: return "接続中"
+        case .connected: return "接続完了"
+        case .lost: return "切断"
+        }
+    }
+
+    private func tip(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(Theme.accent.opacity(0.85))
+                .font(Theme.caption)
+            Text(text)
+                .font(Theme.caption)
+                .foregroundStyle(.white.opacity(0.5))
+        }
+    }
+}
