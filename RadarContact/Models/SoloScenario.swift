@@ -141,7 +141,7 @@ enum SoloScenario {
             storms.append(Storm(
                 id: storms.count,
                 center0: c,
-                driftMps: Geo.headingVector(rng.double(in: 0...360)) * rng.double(in: 4.0...11.0),
+                driftMps: Geo.headingVector(rng.double(in: 0...360)) * rng.double(in: 6.24...17.16),
                 radiusM: radius
             ))
         }
@@ -157,7 +157,7 @@ enum SoloScenario {
                 storms.append(Storm(
                     id: storms.count,
                     center0: c,
-                    driftMps: Geo.headingVector(rng.double(in: 0...360)) * rng.double(in: 4.5...10.0),
+                    driftMps: Geo.headingVector(rng.double(in: 0...360)) * rng.double(in: 7.02...15.6),
                     radiusM: 3_200
                 ))
             }

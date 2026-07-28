@@ -12,8 +12,11 @@ struct PilotView: View {
                     if game.isSolo {
                         soloLandscapeCockpit(
                             state,
+                            canvasSize: geo.size,
                             safeLeading: geo.safeAreaInsets.leading,
-                            safeTrailing: geo.safeAreaInsets.trailing
+                            safeTrailing: geo.safeAreaInsets.trailing,
+                            safeTop: geo.safeAreaInsets.top,
+                            safeBottom: geo.safeAreaInsets.bottom
                         )
                     } else if isLandscape {
                         coopLandscapeCockpit(state)
@@ -30,6 +33,8 @@ struct PilotView: View {
         }
         .background(cockpitBackground)
         .foregroundStyle(.white)
+        // Solo fills the landscape canvas, but the cockpit itself is size-capped so controls stay usable.
+        .ignoresSafeArea(edges: game.isSolo ? .all : [])
         .onAppear {
             if game.isSolo {
                 OrientationLock.lockLandscape()
@@ -67,13 +72,24 @@ struct PilotView: View {
 
     private func soloLandscapeCockpit(
         _ state: AircraftState,
+        canvasSize: CGSize,
         safeLeading: CGFloat,
-        safeTrailing: CGFloat
+        safeTrailing: CGFloat,
+        safeTop: CGFloat,
+        safeBottom: CGFloat
     ) -> some View {
-        let gap: CGFloat = 6
-        let fuelRail: CGFloat = 72
-        let powerRail: CGFloat = 64
-        let statusRail: CGFloat = 110
+        let gap: CGFloat = 5
+        // Fixed rails — leftover width goes to attitude / map / yoke / log.
+        let fuelRail: CGFloat = 70
+        let powerRail: CGFloat = 62
+        let statusRail: CGFloat = 104
+        let announceRail: CGFloat = 56
+
+        // Keep side margins smaller than before, but don't let panels grow past a usable size.
+        let availableWidth = max(0, canvasSize.width - max(6, safeLeading) - max(6, safeTrailing))
+        let availableHeight = max(0, canvasSize.height - max(2, safeTop) - max(2, safeBottom))
+        let contentWidth = min(availableWidth, 780)
+        let contentHeight = min(availableHeight, 400)
 
         return VStack(spacing: gap) {
             HStack(spacing: gap) {
@@ -130,7 +146,7 @@ struct PilotView: View {
                         .frame(minHeight: 0)
 
                     SoloAnnounceRail(game: game)
-                        .frame(width: 58)
+                        .frame(width: announceRail)
                         .frame(maxHeight: .infinity)
                         .frame(minHeight: 0)
                 }
@@ -140,10 +156,13 @@ struct PilotView: View {
             .frame(maxHeight: .infinity)
             .frame(minHeight: 0)
         }
-        .padding(.leading, max(4, safeLeading))
-        .padding(.trailing, max(4, safeTrailing))
-        .padding(.top, 2)
-        .padding(.bottom, 2)
+        .padding(6)
+        .frame(width: contentWidth, height: contentHeight)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.leading, max(6, safeLeading))
+        .padding(.trailing, max(6, safeTrailing))
+        .padding(.top, max(2, safeTop))
+        .padding(.bottom, max(2, safeBottom))
     }
 
     /// Center top: speed / attitude / altitude.
@@ -172,25 +191,42 @@ struct PilotView: View {
             .frame(maxHeight: .infinity)
 
             VStack(spacing: 4) {
-                CockpitAttitudeIndicator(bankDeg: state.bankDeg, pitchDeg: state.pitchDeg)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ZStack(alignment: .bottom) {
+                    CockpitAttitudeIndicator(bankDeg: state.bankDeg, pitchDeg: state.pitchDeg)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                HStack(spacing: 8) {
-                    if let arr = game.mission?.arrivalAirport {
-                        Text(arr.name)
+                    HStack(spacing: 6) {
+                        if let arr = game.mission?.arrivalAirport {
+                            Text(arr.name)
+                                .font(Theme.instrument(9, weight: .bold))
+                                .foregroundStyle(Theme.accent)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(Theme.instrumentFace.opacity(0.75))
+                                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                        }
+                        Spacer(minLength: 0)
+                        Text(formatSimTime(state.simTime))
                             .font(Theme.instrument(10, weight: .bold))
-                            .foregroundStyle(Theme.accent)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
+                            .foregroundStyle(Theme.lcdGreen)
+                            .monospacedDigit()
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Theme.instrumentFace.opacity(0.75))
+                            .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
                     }
-                    CockpitHeadingStrip(headingDeg: state.headingDeg, accent: headingAccent)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 28)
-                    Text(formatSimTime(state.simTime))
-                        .font(Theme.instrument(11, weight: .bold))
-                        .foregroundStyle(Theme.lcdGreen)
-                        .monospacedDigit()
+                    .padding(.horizontal, 4)
+                    .padding(.bottom, 4)
+                    .allowsHitTesting(false)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .layoutPriority(1)
+
+                CockpitHeadingStrip(headingDeg: state.headingDeg, accent: headingAccent)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 42)
             }
 
             VStack(spacing: 4) {

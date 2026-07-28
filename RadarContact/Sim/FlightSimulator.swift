@@ -134,7 +134,7 @@ final class FlightSimulator {
     }
 
     private static func randomSlowStormWander() -> SIMD2<Double> {
-        Geo.headingVector(Double.random(in: 0..<360)) * Double.random(in: 2.5...7.0)
+        Geo.headingVector(Double.random(in: 0..<360)) * Double.random(in: 3.9...10.92)
     }
 
     func stormCenter(_ storm: Storm, index: Int, at t: Double) -> SIMD2<Double> {

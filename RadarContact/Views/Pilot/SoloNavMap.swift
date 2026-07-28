@@ -401,6 +401,16 @@ struct SoloAnnounceRail: View {
             }
 
             announceIconButton(
+                systemName: "person.wave.2.fill",
+                title: greetingTitle,
+                active: game.greetingPending,
+                tint: Theme.lcdGreen,
+                disabled: game.greetingAnnounceRemaining <= 0 || game.greetingPending
+            ) {
+                game.announceGreeting()
+            }
+
+            announceIconButton(
                 systemName: game.seatbeltFastened ? "figure.seated.seatbelt" : "figure.stand",
                 title: game.seatbeltFastened ? "着用指示" : "任意着用",
                 active: game.seatbeltFastened,
@@ -433,6 +443,13 @@ struct SoloAnnounceRail: View {
             return "判定中"
         }
         return "機内食×\(game.mealAnnounceRemaining)"
+    }
+
+    private var greetingTitle: String {
+        if game.greetingPending {
+            return "挨拶中"
+        }
+        return "機内挨拶×\(game.greetingAnnounceRemaining)"
     }
 
     private func announceIconButton(

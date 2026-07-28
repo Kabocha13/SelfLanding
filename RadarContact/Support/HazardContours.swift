@@ -102,7 +102,7 @@ enum SoloHazardField {
         var sum = 0.0
         for (c0, sigma) in lobeBases {
             let bearing = rng.double(in: 0...360)
-            let speed = rng.double(in: 2.0...6.0)
+            let speed = rng.double(in: 3.12...9.36)
             let c = c0 + Geo.headingVector(bearing) * speed * simTime
             let d = Geo.distance(p, c)
             sum += exp(-0.5 * (d / sigma) * (d / sigma))
@@ -113,7 +113,7 @@ enum SoloHazardField {
     private static func gustIntensity(at p: SIMD2<Double>, mission: Mission, simTime: Double) -> Double {
         var rng = SeededRNG(seed: mission.seed ^ 0x6057A1D)
         let bearing = rng.double(in: 0...360)
-        let speed = rng.double(in: 1.6...5.0)
+        let speed = rng.double(in: 2.5...7.8)
         let shift = Geo.headingVector(bearing) * speed * simTime
         let rwy = mission.runway
         let threshold = rwy.threshold + shift

@@ -86,6 +86,10 @@ final class GameCoordinator: ObservableObject {
     @Published private(set) var mealAnnounceRemaining = 3
     /// Solo: meal PA is in its 3s judgment window.
     @Published private(set) var mealJudgmentPending = false
+    /// Solo: cabin greeting uses left (max 1).
+    @Published private(set) var greetingAnnounceRemaining = 1
+    /// Solo: cabin greeting is in its 10s no-input window.
+    @Published private(set) var greetingPending = false
 
     // ATC side
     @Published private(set) var latestSnapshot: AircraftSnapshot?
@@ -138,6 +142,8 @@ final class GameCoordinator: ObservableObject {
     private var mealAnnounceUsesLeft = 3
     private var mealJudgmentEndsAt: Double?
     private var mealJudgmentHadShake = false
+    private var greetingAnnounceUsesLeft = 1
+    private var greetingEndsAt: Double?
     /// When true, the sim tick yields so modal UI stays responsive.
     private var isPausedForUI = false
 
@@ -206,6 +212,7 @@ final class GameCoordinator: ObservableObject {
         tickTimer = nil
         contactTimeoutTask?.cancel()
         UIApplication.shared.isIdleTimerDisabled = false
+        FlightAmbientSound.stop()
         transport.onMessage = nil
         transport.shutdown()
     }
@@ -214,8 +221,11 @@ final class GameCoordinator: ObservableObject {
     func setPausedForUI(_ paused: Bool) {
         guard isPausedForUI != paused else { return }
         isPausedForUI = paused
-        if !paused {
+        if paused {
+            FlightAmbientSound.pause()
+        } else {
             lastTickDate = Date()
+            FlightAmbientSound.resume()
         }
     }
 
@@ -313,6 +323,7 @@ final class GameCoordinator: ObservableObject {
         guard let mission else { return }
         phase = .playing
         UIApplication.shared.isIdleTimerDisabled = true
+        FlightAmbientSound.start()
         log.info("phase playing role=\(self.role.rawValue) seed=\(mission.seed) solo=\(self.isSolo)")
         guard role == .pilot else { return }
 
@@ -371,7 +382,7 @@ final class GameCoordinator: ObservableObject {
         let dt = min(0.1, now.timeIntervalSince(lastTickDate ?? now)) * timeScale
         lastTickDate = now
 
-        notePilotInputIfNeeded(simTime: sim.state.simTime)
+        let pilotInputChanged = notePilotInputIfNeeded(simTime: sim.state.simTime)
 
         // Keep gear down on the runway (player cannot stow before liftoff).
         if !sim.hasLiftedOff {
@@ -444,9 +455,15 @@ final class GameCoordinator: ObservableObject {
         sampleStormOffsetsIfNeeded(sim: sim, animating: out.stormOffsetsAnimating)
         stormOffsets = sim.stormOffsets
         if isSolo {
-            updateSoloAnnounceScoring(sim: sim, dt: dt, shaking: inStorm || inTurbulence || inWindShear)
+            updateSoloAnnounceScoring(
+                sim: sim,
+                dt: dt,
+                shaking: inStorm || inTurbulence || inWindShear,
+                pilotInputChanged: pilotInputChanged
+            )
             refreshLiveSoloScore(from: sim)
         }
+        FlightAmbientSound.updateThrottle(flightControls.throttle)
 
         if tickCounter % 3 == 0, !inStorm {
             var sharedWarnings = out.warnings
@@ -504,12 +521,21 @@ final class GameCoordinator: ObservableObject {
         }
     }
 
-    private func notePilotInputIfNeeded(simTime: Double) {
-        if flightControls != lastFlightControls || aircraftSystems != lastAircraftSystems {
+    private func notePilotInputIfNeeded(simTime: Double) -> Bool {
+        let changed = Self.controlsMeaningfullyChanged(flightControls, lastFlightControls)
+            || aircraftSystems != lastAircraftSystems
+        if changed {
             lastPilotActivitySimTime = simTime
             lastFlightControls = flightControls
             lastAircraftSystems = aircraftSystems
         }
+        return changed
+    }
+
+    private static func controlsMeaningfullyChanged(_ a: ManualFlightControls, _ b: ManualFlightControls) -> Bool {
+        abs(a.roll - b.roll) > 0.06
+            || abs(a.pitch - b.pitch) > 0.06
+            || abs(a.throttle - b.throttle) > 0.035
     }
 
     private func maybeFireIdleWeatherEvent(sim: FlightSimulator, inStorm: Bool) {
@@ -674,6 +700,7 @@ final class GameCoordinator: ObservableObject {
     func announceMeal() {
         guard isSolo, phase == .playing, let t = pilotState?.simTime else { return }
         guard mealAnnounceUsesLeft > 0, mealJudgmentEndsAt == nil else { return }
+        CabinAnnounceSound.playChime()
         mealAnnounceUsesLeft -= 1
         mealAnnounceRemaining = mealAnnounceUsesLeft
         mealJudgmentEndsAt = t + 3
@@ -701,6 +728,7 @@ final class GameCoordinator: ObservableObject {
     /// Solo cabin PA: fasten seatbelts.
     func announceSeatbeltOn() {
         guard isSolo, phase == .playing, let t = pilotState?.simTime else { return }
+        CabinAnnounceSound.playChime()
         seatbeltFastened = true
         appendLog(time: t, title: "着用指示", detail: "シートベルト", tone: .neutral, position: pilotState?.position)
     }
@@ -708,6 +736,7 @@ final class GameCoordinator: ObservableObject {
     /// Solo cabin PA: seatbelts may be removed.
     func announceSeatbeltOff() {
         guard isSolo, phase == .playing, let t = pilotState?.simTime else { return }
+        CabinAnnounceSound.playChime()
         seatbeltFastened = false
         appendLog(time: t, title: "任意着用", detail: "シートベルト", tone: .warn, position: pilotState?.position)
     }
@@ -715,9 +744,32 @@ final class GameCoordinator: ObservableObject {
     /// Solo cabin PA: prepare for landing (+900 within 60s, −900 if the window expires).
     func announceLandingSoon() {
         guard isSolo, phase == .playing, let t = pilotState?.simTime else { return }
+        CabinAnnounceSound.playChime()
         landingAnnounceAt = t
         landingAnnouncePending = true
         appendLog(time: t, title: "まもなく着陸", detail: "1分以内の着陸で +900／超過で −900", tone: .neutral, position: pilotState?.position)
+        if let sim = simulator { refreshLiveSoloScore(from: sim) }
+    }
+
+    /// Solo cabin PA: cabin greeting — hold controls still for 10s.
+    func announceGreeting() {
+        guard isSolo, phase == .playing, let t = pilotState?.simTime else { return }
+        guard greetingAnnounceUsesLeft > 0, greetingEndsAt == nil else { return }
+        CabinAnnounceSound.playChime()
+        greetingAnnounceUsesLeft -= 1
+        greetingAnnounceRemaining = greetingAnnounceUsesLeft
+        greetingEndsAt = t + 10
+        greetingPending = true
+        // Lock the current stick/throttle as the baseline for “no operation”.
+        lastFlightControls = flightControls
+        lastAircraftSystems = aircraftSystems
+        appendLog(
+            time: t,
+            title: "機内挨拶 開始",
+            detail: "10秒操作禁止（残\(greetingAnnounceUsesLeft)回）",
+            tone: .neutral,
+            position: pilotState?.position
+        )
         if let sim = simulator { refreshLiveSoloScore(from: sim) }
     }
 
@@ -727,7 +779,12 @@ final class GameCoordinator: ObservableObject {
             || activeWarnings.contains(.windShear)
     }
 
-    private func updateSoloAnnounceScoring(sim: FlightSimulator, dt: Double, shaking: Bool) {
+    private func updateSoloAnnounceScoring(
+        sim: FlightSimulator,
+        dt: Double,
+        shaking: Bool,
+        pilotInputChanged: Bool
+    ) {
         if seatbeltFastened {
             // Calm: −1/s. Shaking: no seatbelt wear penalty.
             if !shaking {
@@ -735,6 +792,32 @@ final class GameCoordinator: ObservableObject {
             }
         } else if shaking {
             announcePts -= 3.2 * dt
+        }
+
+        if greetingEndsAt != nil {
+            if pilotInputChanged {
+                greetingEndsAt = nil
+                greetingPending = false
+                announcePts -= 200
+                appendLog(
+                    time: sim.state.simTime,
+                    title: "機内挨拶 中断",
+                    detail: "操作あり — −200",
+                    tone: .bad,
+                    position: sim.state.position
+                )
+            } else if let end = greetingEndsAt, sim.state.simTime >= end {
+                greetingEndsAt = nil
+                greetingPending = false
+                announcePts += 250
+                appendLog(
+                    time: sim.state.simTime,
+                    title: "機内挨拶 完了",
+                    detail: "静止を維持 — +250",
+                    tone: .good,
+                    position: sim.state.position
+                )
+            }
         }
 
         if let end = mealJudgmentEndsAt {
@@ -987,11 +1070,15 @@ final class GameCoordinator: ObservableObject {
         mealAnnounceUsesLeft = 3
         mealJudgmentEndsAt = nil
         mealJudgmentHadShake = false
+        greetingAnnounceUsesLeft = 1
+        greetingEndsAt = nil
         liveSoloScore = 0
         seatbeltFastened = true
         landingAnnouncePending = false
         mealAnnounceRemaining = 3
         mealJudgmentPending = false
+        greetingAnnounceRemaining = 1
+        greetingPending = false
         flightControls = ManualFlightControls()
         aircraftSystems = AircraftSystems()
         if autoReady {
@@ -1003,6 +1090,7 @@ final class GameCoordinator: ObservableObject {
         tickTimer?.invalidate()
         tickTimer = nil
         contactTimeoutTask?.cancel()
+        FlightAmbientSound.stop()
         self.outcome = outcome
         finalStats = stats
         phase = .result

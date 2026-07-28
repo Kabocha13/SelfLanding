@@ -311,8 +311,13 @@ struct CockpitHeadingStrip: View {
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width
+            let h = geo.size.height
             let center = w / 2
             let pxPerDeg = w / 70
+            let tickBase = h - max(6, h * 0.22)
+            let labelY = max(3, h * 0.12)
+            let readoutY = h - max(8, h * 0.28)
+            let fontSize = max(9, min(13, h * 0.28))
 
             ZStack {
                 Theme.instrumentFace
@@ -327,9 +332,9 @@ struct CockpitHeadingStrip: View {
                         let x = center + CGFloat(deg - headingDeg) * pxPerDeg
                         let major = Int(display) % 10 == 0
                         var tick = Path()
-                        let tickH: CGFloat = major ? 12 : 7
-                        tick.move(to: CGPoint(x: x, y: size.height - 8 - tickH))
-                        tick.addLine(to: CGPoint(x: x, y: size.height - 8))
+                        let tickH: CGFloat = major ? min(14, h * 0.38) : min(8, h * 0.22)
+                        tick.move(to: CGPoint(x: x, y: tickBase - tickH))
+                        tick.addLine(to: CGPoint(x: x, y: tickBase))
                         context.stroke(
                             tick,
                             with: .color(.white.opacity(major ? 0.7 : 0.3)),
@@ -337,9 +342,9 @@ struct CockpitHeadingStrip: View {
                         )
                         if major {
                             let text = Text(headingLabel(display))
-                                .font(Theme.instrument(9, weight: .bold))
+                                .font(Theme.instrument(fontSize - 2, weight: .bold))
                                 .foregroundStyle(.white.opacity(0.55))
-                            context.draw(text, at: CGPoint(x: x, y: 6), anchor: .top)
+                            context.draw(text, at: CGPoint(x: x, y: labelY), anchor: .top)
                         }
                         deg += 5
                     }
@@ -352,12 +357,12 @@ struct CockpitHeadingStrip: View {
                         .frame(width: 10, height: 6)
                     Rectangle()
                         .fill(accent)
-                        .frame(width: 2, height: geo.size.height - 20)
+                        .frame(width: 2, height: max(8, h - 22))
                 }
-                .position(x: center, y: geo.size.height / 2)
+                .position(x: center, y: h / 2)
 
                 Text("\(headingLabel(headingDeg))°")
-                    .font(Theme.instrument(14, weight: .bold))
+                    .font(Theme.instrument(fontSize + 2, weight: .bold))
                     .foregroundStyle(accent)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
@@ -366,7 +371,7 @@ struct CockpitHeadingStrip: View {
                         RoundedRectangle(cornerRadius: 2)
                             .stroke(accent.opacity(0.5), lineWidth: 1)
                     )
-                    .position(x: center, y: geo.size.height - 10)
+                    .position(x: center, y: readoutY)
             }
         }
         .cockpitBezel(cornerRadius: 6)
