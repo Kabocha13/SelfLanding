@@ -5,7 +5,7 @@ struct HomeView: View {
     let onSelectSolo: (ScenarioID) -> Void
     @Binding var difficulty: Difficulty
     @State private var selectedRole: Role = .pilot
-    @State private var showGuide = false
+    @State private var guideMode: HowToPlayMode?
     @Namespace private var difficultyNS
 
     private var accent: Color { selectedRole == .pilot ? Theme.cyan : Theme.magenta }
@@ -25,9 +25,9 @@ struct HomeView: View {
                     VStack(spacing: 22) {
                         roleSelect
                         primaryCTA
+                        guideSection
                         difficultyRow
                         soloSection
-                        guideSection
                     }
                     .padding(.horizontal, 24)
                     .padding(.top, 28)
@@ -38,6 +38,13 @@ struct HomeView: View {
             .scrollBounceBehavior(.basedOnSize)
         }
         .foregroundStyle(.white)
+        .sheet(item: $guideMode) { mode in
+            HowToPlayView(initialMode: mode, difficulty: difficulty) {
+                guideMode = nil
+            }
+            .presentationBackground(Theme.bg)
+            .presentationDragIndicator(.visible)
+        }
     }
 
     // MARK: - Hero
@@ -54,7 +61,7 @@ struct HomeView: View {
 
     private var roleSelect: some View {
         VStack(alignment: .leading, spacing: 12) {
-            sectionLabel("役割を選ぶ")
+            sectionLabel("2人で遊ぶ — 役割を選ぶ")
 
             HStack(spacing: 12) {
                 roleTile(
@@ -174,56 +181,114 @@ struct HomeView: View {
     // MARK: - Guide
 
     private var guideSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    showGuide.toggle()
-                }
-            } label: {
-                HStack {
+        Button {
+            guideMode = .coop(selectedRole)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "book")
+                    .font(Theme.callout.weight(.semibold))
+                    .foregroundStyle(accent)
+                VStack(alignment: .leading, spacing: 2) {
                     Text(selectedRole == .pilot ? "パイロットの遊び方" : "管制官の遊び方")
                         .font(Theme.subheadline.weight(.semibold))
-                        .foregroundStyle(accent)
-                    Spacer()
-                    Image(systemName: "chevron.down")
-                        .font(Theme.caption.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.85))
+                    Text("画面の見方・手順・着陸の条件")
+                        .font(Theme.caption2)
                         .foregroundStyle(.white.opacity(0.4))
-                        .rotationEffect(.degrees(showGuide ? 180 : 0))
                 }
-                .padding(.vertical, 14)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(Theme.caption.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.3))
             }
-            .buttonStyle(.plain)
-
-            if showGuide {
-                RoleTutorial(role: selectedRole, difficulty: difficulty)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-
-            Rectangle()
-                .fill(Color.white.opacity(0.08))
-                .frame(height: 1)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.white.opacity(0.05))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
+            )
         }
+        .buttonStyle(.plain)
         .animation(.easeInOut(duration: 0.2), value: selectedRole)
     }
 
     // MARK: - Solo
 
     private var soloSection: some View {
-        Button {
-            onSelectSolo(.solo)
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "airplane")
-                    .font(Theme.display(18, weight: .semibold))
-                    .foregroundStyle(Theme.lcdAmber)
-                Text("ソロモード")
-                    .font(Theme.subheadline.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.85))
+        VStack(alignment: .leading, spacing: 12) {
+            sectionLabel("1人で遊ぶ")
+
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "map")
+                        .font(Theme.display(20, weight: .semibold))
+                        .foregroundStyle(Theme.lcdAmber)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("ソロモード")
+                            .font(Theme.display(17, weight: .bold))
+                        Text("管制官なし。地図を見ながら自分で空港を見つけて着陸します。横画面・スコア制。")
+                            .font(Theme.caption)
+                            .foregroundStyle(.white.opacity(0.5))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        guideMode = .solo
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "book")
+                                .font(Theme.caption.weight(.semibold))
+                            Text("遊び方")
+                                .font(Theme.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(Theme.lcdAmber)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Theme.lcdAmber.opacity(0.12))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(Theme.lcdAmber.opacity(0.45), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        onSelectSolo(.solo)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("はじめる")
+                                .font(Theme.caption.weight(.bold))
+                            Image(systemName: "arrow.right")
+                                .font(Theme.caption2.weight(.bold))
+                        }
+                        .foregroundStyle(.black)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(Theme.lcdAmber)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
+            .padding(18)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color.white.opacity(0.04))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
+            )
         }
-        .buttonStyle(.plain)
     }
 
     private func sectionLabel(_ text: String) -> some View {
@@ -328,124 +393,6 @@ private struct RadarSweep: View {
             center: .center
         )
         .mask(Circle())
-    }
-}
-
-// MARK: - Tutorial
-
-private struct RoleTutorial: View {
-    let role: Role
-    let difficulty: Difficulty
-
-    private var accent: Color { role == .pilot ? Theme.cyan : Theme.magenta }
-
-    private var minAlt: Int {
-        switch difficulty {
-        case .easy: return 2200
-        case .normal: return 2500
-        case .hard: return 2800
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(role == .pilot
-                 ? "あなたは外が見えません。管制官の指示どおりに飛んで、着陸を目指します。"
-                 : "あなただけがレーダーを見えます。パイロットへ指示を送り、着陸まで誘導します。")
-                .font(Theme.subheadline)
-                .foregroundStyle(.white.opacity(0.75))
-                .fixedSize(horizontal: false, vertical: true)
-
-            VStack(alignment: .leading, spacing: 10) {
-                Text("手順")
-                    .font(Theme.label(11))
-                    .foregroundStyle(.white.opacity(0.35))
-
-                ForEach(Array(steps.enumerated()), id: \.offset) { index, text in
-                    HStack(alignment: .top, spacing: 10) {
-                        Text("\(index + 1)")
-                            .font(Theme.label(11))
-                            .foregroundStyle(.black)
-                            .frame(width: 20, height: 20)
-                            .background(accent)
-                            .clipShape(Circle())
-                        Text(text)
-                            .font(Theme.subheadline)
-                            .foregroundStyle(.white.opacity(0.78))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text(role == .pilot ? "操作" : "レーダーの見方")
-                    .font(Theme.label(11))
-                    .foregroundStyle(.white.opacity(0.35))
-
-                ForEach(tips, id: \.self) { tip in
-                    HStack(alignment: .top, spacing: 8) {
-                        Circle()
-                            .fill(accent)
-                            .frame(width: 5, height: 5)
-                            .padding(.top, 5)
-                        Text(tip)
-                            .font(Theme.caption)
-                            .foregroundStyle(.white.opacity(0.5))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("着陸成功の条件")
-                    .font(Theme.label(11))
-                    .foregroundStyle(.white.opacity(0.35))
-                Text("着陸許可あり／空港の円の中／針路が矢印向き（±25°）／高度1200未満／速度175未満／車輪とフラップを出している")
-                    .font(Theme.caption)
-                    .foregroundStyle(.white.opacity(0.45))
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("最低高度 \(minAlt) ft（空港から10kmより手前まで）")
-                    .font(Theme.caption)
-                    .foregroundStyle(Theme.amber.opacity(0.9))
-            }
-        }
-        .padding(.bottom, 16)
-    }
-
-    private var steps: [String] {
-        if role == .pilot {
-            return [
-                "相手に「管制官」を選んでもらい、接続する",
-                "ブリーフィングで「準備完了」を押す",
-                "届いた指示の針路・高度・速度に合わせて操縦する（合えば自動で了解）",
-                "着陸許可が出たら右端「機体」から車輪とフラップを出し、条件を満たして着陸",
-            ]
-        }
-        return [
-            "相手に「パイロット」を選んでもらい、表示されたコードを伝える",
-            "ブリーフィングで「準備完了」を押す",
-            "レーダーを見て針路・高度・速度を送り、パイロットを空港へ誘導する",
-            "近づいたら「着陸許可を出す」。車輪とフラップが出ているかも声かけする",
-        ]
-    }
-
-    private var tips: [String] {
-        if role == .pilot {
-            return [
-                "左の円: 左右で旋回、上下で上昇・下降",
-                "右のレバー: 出力＝速度。上昇にも出力が必要",
-                "空港から10kmより手前で最低高度を下回ると墜落します",
-                "無理な指示は「指示を拒否」で返す",
-                "燃料はあなただけが見える。共有すると管制に届く",
-            ]
-        }
-        return [
-            "画面上側が北。緑の円が着陸できる範囲",
-            "矢印の向きが、着陸時に合わせる針路",
-            "空港10km手前までは最低高度以上を保たせ、それより近づいてから下げさせる",
-            "雷雲に入ると通信が途切れ、位置が分からなくなる",
-            "着陸許可は指示ではなく、専用ボタンで出します",
-        ]
     }
 }
 

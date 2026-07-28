@@ -5,6 +5,8 @@ struct BriefingView: View {
     let mission: Mission
     let onExit: () -> Void
 
+    @State private var showGuide = false
+
     private let paper = Color(red: 0.96, green: 0.94, blue: 0.87)
     private let paperShadow = Color(red: 0.72, green: 0.68, blue: 0.60)
     private let ink = Color(red: 0.16, green: 0.13, blue: 0.10)
@@ -31,6 +33,17 @@ struct BriefingView: View {
                     .padding(.horizontal, 20)
                     .padding(.bottom, 16)
             }
+        }
+        .sheet(isPresented: $showGuide) {
+            HowToPlayView(
+                initialMode: game.isSolo ? .solo : .coop(game.role),
+                difficulty: mission.difficulty,
+                locked: true
+            ) {
+                showGuide = false
+            }
+            .presentationBackground(Theme.bg)
+            .presentationDragIndicator(.visible)
         }
     }
 
@@ -67,7 +80,18 @@ struct BriefingView: View {
                 .tracking(2)
                 .foregroundStyle(.white.opacity(0.45))
             Spacer()
-            Color.clear.frame(width: 36, height: 36)
+            Button {
+                showGuide = true
+            } label: {
+                Image(systemName: "questionmark")
+                    .font(Theme.callout.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .padding(10)
+                    .background(Color.white.opacity(0.08))
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("遊び方")
         }
         .padding(.horizontal, 20)
         .padding(.top, 8)
