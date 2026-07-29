@@ -99,6 +99,7 @@ struct HowToPlayView: View {
         case .easy: return "2,200"
         case .normal: return "2,500"
         case .hard: return "2,800"
+        case .oni: return "3,000"
         }
     }
 

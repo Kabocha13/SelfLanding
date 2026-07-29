@@ -465,7 +465,7 @@ final class FlightSimulator {
             stormOffsets: stormOffsets
         )
         // Base is rare; high-contour zones are more dangerous but still uncommon.
-        let chancePerSec = 0.0007 + 0.005 * clamp(birdRisk, 0, 1.2)
+        let chancePerSec = (0.0007 + 0.005 * clamp(birdRisk, 0, 1.2)) * mission.soloHazardRate
         guard Double.random(in: 0...1) < chancePerSec * dt else { return }
         if triggerBirdStrike() {
             out.events.append(.birdStrike)
@@ -485,7 +485,7 @@ final class FlightSimulator {
             simTime: state.simTime,
             stormOffsets: stormOffsets
         )
-        let chance = 0.05 + 0.35 * clamp(gustRisk, 0, 1)
+        let chance = (0.05 + 0.35 * clamp(gustRisk, 0, 1)) * mission.soloHazardRate
         guard Double.random(in: 0...1) < chance else { return }
 
         triggerWindShear(duration: Double.random(in: 2.8...4.5))

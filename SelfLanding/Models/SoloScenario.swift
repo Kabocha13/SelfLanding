@@ -88,12 +88,89 @@ enum SoloScenario {
         ("FRA", "フランクフルト"),
     ]
 
-    static func makeMission(id: ScenarioID, seed: UInt64 = Mission.newSeed()) -> Mission {
+    static func makeMission(
+        id: ScenarioID,
+        seed: UInt64 = Mission.newSeed(),
+        difficulty: Difficulty = .normal
+    ) -> Mission {
         switch id {
         case .solo:
-            return randomSolo(seed: seed)
+            return randomSolo(seed: seed, difficulty: difficulty)
         case .tutorial:
             return tutorial(seed: seed)
+        }
+    }
+
+    /// Per-level knobs for the random solo flight.
+    private struct Tuning {
+        let stormCount: Int
+        let stormRadius: ClosedRange<Double>
+        let stormDrift: ClosedRange<Double>
+        /// Lateral spread of storm cells around the route.
+        let stormScatter: Double
+        /// Minimum gap between two cells; tighter levels let them crowd.
+        let stormGap: Double
+        let trafficCount: Int
+        let startDistance: ClosedRange<Double>
+        let startAltitude: ClosedRange<Double>
+        let fuelEnduranceSec: Double
+        let worldRadiusM: Double
+
+        static func of(_ difficulty: Difficulty) -> Tuning {
+            switch difficulty {
+            case .easy:
+                return Tuning(
+                    stormCount: 3,
+                    stormRadius: 2_400...3_400,
+                    stormDrift: 4.0...10.0,
+                    stormScatter: 8_000,
+                    stormGap: 1_500,
+                    trafficCount: 6,
+                    startDistance: 22_000...30_000,
+                    startAltitude: 4_000...5_500,
+                    fuelEnduranceSec: 2_400,
+                    worldRadiusM: 40_000
+                )
+            case .normal:
+                return Tuning(
+                    stormCount: 5,
+                    stormRadius: 2_800...4_200,
+                    stormDrift: 6.24...17.16,
+                    stormScatter: 9_000,
+                    stormGap: 1_200,
+                    trafficCount: 10,
+                    startDistance: 30_000...42_000,
+                    startAltitude: 4_500...6_500,
+                    fuelEnduranceSec: 1_800,
+                    worldRadiusM: 48_000
+                )
+            case .hard:
+                return Tuning(
+                    stormCount: 7,
+                    stormRadius: 3_000...4_600,
+                    stormDrift: 8.0...20.0,
+                    stormScatter: 11_000,
+                    stormGap: 900,
+                    trafficCount: 14,
+                    startDistance: 36_000...48_000,
+                    startAltitude: 5_000...7_000,
+                    fuelEnduranceSec: 1_500,
+                    worldRadiusM: 54_000
+                )
+            case .oni:
+                return Tuning(
+                    stormCount: 9,
+                    stormRadius: 3_200...5_000,
+                    stormDrift: 10.0...24.0,
+                    stormScatter: 13_000,
+                    stormGap: 600,
+                    trafficCount: 18,
+                    startDistance: 42_000...54_000,
+                    startAltitude: 5_500...7_500,
+                    fuelEnduranceSec: 1_200,
+                    worldRadiusM: 62_000
+                )
+            }
         }
     }
 
@@ -137,18 +214,19 @@ enum SoloScenario {
     }
 
     /// Mid-range airborne start → randomly placed arrival with misaligned runway.
-    private static func randomSolo(seed: UInt64) -> Mission {
+    private static func randomSolo(seed: UInt64, difficulty: Difficulty) -> Mission {
         var rng = SeededRNG(seed: seed)
 
-        let world = 48_000.0
+        let tuning = Tuning.of(difficulty)
+        let world = tuning.worldRadiusM
         let arrPos = SIMD2(
             rng.double(in: -12_000...12_000),
             rng.double(in: -12_000...12_000)
         )
         let arrHeading = Double(rng.int(in: 0...35)) * 10
 
-        // Start 30–42 km out, not on the final approach axis.
-        let startDistance = rng.double(in: 30_000...42_000)
+        // Start well out, but never on the final approach axis.
+        let startDistance = rng.double(in: tuning.startDistance)
         var startBearing = rng.double(in: 0...360)
         // Keep start off the extended centerline (±35° of approach / reciprocal).
         for _ in 0..<12 {
@@ -162,7 +240,7 @@ enum SoloScenario {
         // Roughly face the airport, with error — still must turn onto final.
         let toAirport = Geo.bearing(from: startPos, to: arrPos)
         let startHeading = Geo.normalizeDeg(toAirport + rng.double(in: -25...25)).rounded(toMultiple: 5)
-        let startAlt = rng.double(in: 4_500...6_500).rounded(toMultiple: 100)
+        let startAlt = rng.double(in: tuning.startAltitude).rounded(toMultiple: 100)
 
         let arrival = Runway(threshold: arrPos, headingDeg: arrHeading, lengthM: 3_000)
 
@@ -175,25 +253,28 @@ enum SoloScenario {
         let finalApproachPoint = arrPos - arrival.direction * 10_000
         var storms: [Storm] = []
         var attempts = 0
-        while storms.count < 5 && attempts < 120 {
+        while storms.count < tuning.stormCount && attempts < 40 * tuning.stormCount {
             attempts += 1
             // Bias toward the route corridor, with enough scatter to block shortcuts.
             let along = rng.double(in: 0.15...0.85)
             let base = startPos + (arrPos - startPos) * along
-            let c = base + SIMD2(rng.double(in: -9_000...9_000), rng.double(in: -9_000...9_000))
-            let radius = rng.double(in: 2_800...4_200)
+            let c = base + SIMD2(
+                rng.double(in: -tuning.stormScatter...tuning.stormScatter),
+                rng.double(in: -tuning.stormScatter...tuning.stormScatter)
+            )
+            let radius = rng.double(in: tuning.stormRadius)
             guard Geo.distance(c, arrPos) > 5_500 + radius,
                   Geo.distance(c, startPos) > 4_500 + radius
             else { continue }
             if storms.contains(where: {
-                Geo.distance($0.center0, c) < $0.radiusM + radius + 1_200
+                Geo.distance($0.center0, c) < $0.radiusM + radius + tuning.stormGap
             }) {
                 continue
             }
             storms.append(Storm(
                 id: storms.count,
                 center0: c,
-                driftMps: Geo.headingVector(rng.double(in: 0...360)) * rng.double(in: 6.24...17.16),
+                driftMps: Geo.headingVector(rng.double(in: 0...360)) * rng.double(in: tuning.stormDrift),
                 radiusM: radius
             ))
         }
@@ -223,7 +304,7 @@ enum SoloScenario {
             finalApproachPoint,
             arrPos + Geo.headingVector(arrHeading + 90) * 7_000,
         ]
-        for i in 0..<10 {
+        for i in 0..<tuning.trafficCount {
             let target = hotspots[i % hotspots.count]
                 + SIMD2(rng.double(in: -4_000...4_000), rng.double(in: -4_000...4_000))
             let entryBearing = rng.double(in: 0...360)
@@ -247,7 +328,7 @@ enum SoloScenario {
 
         return Mission(
             seed: seed,
-            difficulty: .normal,
+            difficulty: difficulty,
             callsign: "RC" + String(rng.int(in: 100...899)),
             runway: arrival,
             mountains: mountains,
@@ -268,7 +349,7 @@ enum SoloScenario {
             requiresLandingClearance: false,
             startOnGround: false,
             birdStrikeZones: [],
-            fuelEnduranceSec: 1_800
+            fuelEnduranceSec: tuning.fuelEnduranceSec
         )
     }
 }

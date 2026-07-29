@@ -3,7 +3,7 @@ import SwiftUI
 enum AppRoute: Equatable {
     case home
     case multiplayer(Role)
-    case solo(ScenarioID)
+    case solo(ScenarioID, Difficulty)
 }
 
 struct RootView: View {
@@ -21,7 +21,7 @@ struct RootView: View {
             case .home:
                 HomeView(
                     onSelectRole: { role in route = .multiplayer(role) },
-                    onSelectSolo: { scenario in route = .solo(scenario) },
+                    onSelectSolo: { scenario, level in route = .solo(scenario, level) },
                     difficulty: Binding(
                         get: { selectedDifficulty },
                         set: { difficultyRaw = $0.rawValue }
@@ -31,8 +31,8 @@ struct RootView: View {
                 MultiplayerHostView(role: role, difficulty: selectedDifficulty) {
                     route = .home
                 }
-            case .solo(let scenario):
-                SoloHostView(scenarioID: scenario) {
+            case .solo(let scenario, let level):
+                SoloHostView(scenarioID: scenario, difficulty: level) {
                     route = .home
                 }
             }
@@ -93,14 +93,16 @@ struct MultiplayerHostView: View {
 /// Single-device solo scenario host (no Multipeer).
 struct SoloHostView: View {
     let scenarioID: ScenarioID
+    let difficulty: Difficulty
     let onExit: () -> Void
 
     @StateObject private var game: GameCoordinator
 
-    init(scenarioID: ScenarioID, onExit: @escaping () -> Void) {
+    init(scenarioID: ScenarioID, difficulty: Difficulty = .normal, onExit: @escaping () -> Void) {
         self.scenarioID = scenarioID
+        self.difficulty = difficulty
         self.onExit = onExit
-        let mission = SoloScenario.makeMission(id: scenarioID)
+        let mission = SoloScenario.makeMission(id: scenarioID, difficulty: difficulty)
         _game = StateObject(
             wrappedValue: GameCoordinator(
                 role: .pilot,

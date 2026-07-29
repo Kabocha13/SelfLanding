@@ -183,7 +183,7 @@ final class GameCoordinator: ObservableObject {
             self.mission = mission
             phase = .briefing
         } else if let scenarioID, role == .pilot {
-            let m = SoloScenario.makeMission(id: scenarioID)
+            let m = SoloScenario.makeMission(id: scenarioID, difficulty: self.difficulty)
             self.mission = m
             phase = .briefing
         } else if role == .pilot, isDemo {
@@ -1067,7 +1067,7 @@ final class GameCoordinator: ObservableObject {
         tickTimer?.invalidate()
         tickTimer = nil
         if let scenarioID {
-            mission = SoloScenario.makeMission(id: scenarioID, seed: seed)
+            mission = SoloScenario.makeMission(id: scenarioID, seed: seed, difficulty: difficulty)
         } else {
             mission = Mission(seed: seed, difficulty: difficulty)
         }
@@ -1143,6 +1143,9 @@ final class GameCoordinator: ObservableObject {
     }
 
     private func finishLocally(outcome: GameOutcome, stats: GameStats) {
+        if isSolo, !isTutorial, outcome.isWin {
+            SoloProgress.markCleared(stats.difficulty)
+        }
         tickTimer?.invalidate()
         tickTimer = nil
         contactTimeoutTask?.cancel()

@@ -140,6 +140,16 @@ struct Mission {
     /// Calm practice flight: hazards are suppressed so the coaching stays readable.
     var isTutorial: Bool { scenarioID == .tutorial }
 
+    /// Bird strike / wind shear frequency multiplier for solo levels.
+    var soloHazardRate: Double {
+        switch difficulty {
+        case .easy: return 0.5
+        case .normal: return 1.0
+        case .hard: return 1.5
+        case .oni: return 2.2
+        }
+    }
+
     /// Co-op random mission
     init(seed: UInt64, difficulty: Difficulty = .normal) {
         self.seed = seed
@@ -191,6 +201,15 @@ struct Mission {
             startDistanceM = 30_000
             altitudeFt = 7000
             minEnroute = 2800
+            approachRadius = 10_000
+        case .oni:
+            // Solo-only tier; kept sane here so co-op stays playable if it ever reaches this.
+            mountainCount = 5
+            stormCount = 7
+            trafficCount = 16
+            startDistanceM = 34_000
+            altitudeFt = 7500
+            minEnroute = 3000
             approachRadius = 10_000
         }
         startAltitudeFt = altitudeFt

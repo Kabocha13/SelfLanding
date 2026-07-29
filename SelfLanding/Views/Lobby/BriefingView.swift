@@ -168,7 +168,11 @@ struct BriefingView: View {
                 }
                 formRow(
                     "着陸滑走路",
-                    "\(mission.runway.name) / \(headingLabel(mission.runway.headingDeg))°",
+                    "\(mission.runway.name) / \(headingLabel(mission.runway.headingDeg))°"
+                )
+                formRow(
+                    "LEVEL / 難易度",
+                    game.isTutorial ? "練習" : mission.difficulty.displayName,
                     showDivider: false
                 )
             } else {

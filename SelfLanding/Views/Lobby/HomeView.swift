@@ -2,11 +2,19 @@ import SwiftUI
 
 struct HomeView: View {
     let onSelectRole: (Role) -> Void
-    let onSelectSolo: (ScenarioID) -> Void
+    let onSelectSolo: (ScenarioID, Difficulty) -> Void
     @Binding var difficulty: Difficulty
     @State private var selectedRole: Role = .pilot
     @State private var guideMode: HowToPlayMode?
+    @AppStorage("soloDifficulty") private var soloDifficultyRaw = Difficulty.normal.rawValue
+    @AppStorage(SoloProgress.clearedKey) private var soloClearedRaw = ""
     @Namespace private var difficultyNS
+
+    private var soloDifficulty: Difficulty {
+        Difficulty(rawValue: soloDifficultyRaw) ?? .normal
+    }
+
+    private var soloCleared: Set<Difficulty> { SoloProgress.parse(soloClearedRaw) }
 
     private var accent: Color { selectedRole == .pilot ? Theme.cyan : Theme.magenta }
 
@@ -146,7 +154,7 @@ struct HomeView: View {
             sectionLabel("難易度")
 
             HStack(spacing: 0) {
-                ForEach(Difficulty.allCases, id: \.self) { level in
+                ForEach(Difficulty.coopCases, id: \.self) { level in
                     Button {
                         withAnimation(.easeInOut(duration: 0.22)) {
                             difficulty = level
@@ -237,9 +245,11 @@ struct HomeView: View {
                     }
                 }
 
+                soloDifficultyPicker
+
                 HStack(spacing: 10) {
                     Button {
-                        onSelectSolo(.tutorial)
+                        onSelectSolo(.tutorial, .easy)
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "graduationcap")
@@ -262,7 +272,7 @@ struct HomeView: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        onSelectSolo(.solo)
+                        onSelectSolo(.solo, soloDifficulty)
                     } label: {
                         HStack(spacing: 6) {
                             Text("はじめる")
@@ -289,6 +299,71 @@ struct HomeView: View {
                     .stroke(Color.white.opacity(0.08), lineWidth: 1)
             )
         }
+    }
+
+    private var soloDifficultyPicker: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                ForEach(Difficulty.soloCases, id: \.self) { level in
+                    soloLevelButton(level)
+                }
+            }
+
+            Text(soloLevelNote)
+                .font(Theme.caption2)
+                .foregroundStyle(.white.opacity(0.45))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func soloLevelButton(_ level: Difficulty) -> some View {
+        let locked = !SoloProgress.isUnlocked(level, cleared: soloCleared)
+        let selected = soloDifficulty == level && !locked
+        return Button {
+            guard !locked else { return }
+            withAnimation(.easeInOut(duration: 0.2)) { soloDifficultyRaw = level.rawValue }
+        } label: {
+            HStack(spacing: 3) {
+                if locked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 8, weight: .bold))
+                }
+                Text(level.displayName)
+                    .font(Theme.caption2.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+            }
+            .foregroundStyle(
+                locked ? .white.opacity(0.25)
+                    : selected ? .black : .white.opacity(0.6)
+            )
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(selected ? Theme.lcdAmber : Color.white.opacity(0.06))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(
+                        soloCleared.contains(level) && !selected
+                            ? Theme.lcdGreen.opacity(0.45)
+                            : Color.clear,
+                        lineWidth: 1
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(locked)
+    }
+
+    private var soloLevelNote: String {
+        let remaining = SoloProgress.remainingForOni(cleared: soloCleared)
+        if !remaining.isEmpty {
+            let names = remaining.map(\.displayName).joined(separator: "・")
+            return "\(soloDifficulty.soloSummary)  ／  鬼は \(names) をクリアすると解放"
+        }
+        return soloDifficulty.soloSummary
     }
 
     private func sectionLabel(_ text: String) -> some View {

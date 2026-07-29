@@ -155,7 +155,12 @@ struct ResultView: View {
     private var flightSection: some View {
         resultCard(title: "フライト概要") {
             if game.isSolo, let scenario = stats.scenarioID {
-                statRow("モード", scenario.title)
+                statRow(
+                    "モード",
+                    scenario == .tutorial
+                        ? scenario.title
+                        : "\(scenario.title) / \(stats.difficulty.displayName)"
+                )
                 Divider().overlay(Theme.panelBorder)
             } else {
                 statRow("難易度", stats.difficulty.displayName)

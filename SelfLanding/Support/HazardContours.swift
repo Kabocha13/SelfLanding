@@ -11,7 +11,9 @@ enum SoloHazardField {
     }
 
     /// Contour thresholds for the merged field (low → high).
-    static let combinedLevels: [Double] = [0.35, 0.5, 0.65, 0.8, 0.95]
+    /// The field peaks around 1.5–2.4, so the top two rings keep the core from
+    /// reading as one empty blob.
+    static let combinedLevels: [Double] = [0.35, 0.5, 0.65, 0.8, 0.95, 1.15, 1.4]
 
     static func intensity(
         _ kind: Kind,

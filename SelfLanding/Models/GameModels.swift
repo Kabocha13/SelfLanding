@@ -19,12 +19,19 @@ enum Difficulty: String, Codable, CaseIterable, Equatable {
     case easy
     case normal
     case hard
+    /// Solo-only tier for players who have cleared the other three.
+    case oni
+
+    /// 鬼 is a solo reward tier — co-op keeps three levels.
+    static var coopCases: [Difficulty] { [.easy, .normal, .hard] }
+    static var soloCases: [Difficulty] { allCases }
 
     var displayName: String {
         switch self {
         case .easy: return "かんたん"
         case .normal: return "ふつう"
         case .hard: return "むずかしい"
+        case .oni: return "鬼"
         }
     }
 
@@ -33,6 +40,16 @@ enum Difficulty: String, Codable, CaseIterable, Equatable {
         case .easy: return "他機・雷雲が少なく、着陸しやすい"
         case .normal: return "標準的な混雑と天候"
         case .hard: return "他機・雷雲が多く、着陸が難しい"
+        case .oni: return "全クリした人向け。逃げ場がない"
+        }
+    }
+
+    var soloSummary: String {
+        switch self {
+        case .easy: return "空港が近く、雷雲も他機も少ない。燃料に余裕あり"
+        case .normal: return "標準。雷雲5・他機10、燃料は30分ぶん"
+        case .hard: return "遠い空港、雷雲7・他機14。鳥と強風も増える"
+        case .oni: return "雷雲9・他機18。燃料は20分ぶんしかない"
         }
     }
 }
@@ -220,7 +237,7 @@ struct GameStats: Codable, Equatable {
     var playbackMission: Mission? {
         guard missionSeed != 0 else { return nil }
         if let scenarioID {
-            return SoloScenario.makeMission(id: scenarioID, seed: missionSeed)
+            return SoloScenario.makeMission(id: scenarioID, seed: missionSeed, difficulty: difficulty)
         }
         return Mission(seed: missionSeed, difficulty: difficulty)
     }
