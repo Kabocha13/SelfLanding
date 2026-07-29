@@ -2,7 +2,7 @@ import Foundation
 import MultipeerConnectivity
 import os.log
 
-private let log = Logger(subsystem: "com.shimoda.RadarContact", category: "mc")
+private let log = Logger(subsystem: "com.shimoda.SelfLanding", category: "mc")
 
 /// Offline peer-to-peer link. ATC advertises a 4-digit pair code; the pilot
 /// browses and invites only matching advertisers.
@@ -16,7 +16,7 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
         case lost
     }
 
-    static let serviceType = "radar-contact"
+    static let serviceType = "self-landing"
     static let pairCodeLength = 4
 
     @Published private(set) var connectionState: ConnectionState = .waitingForCode

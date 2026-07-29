@@ -141,7 +141,7 @@ struct BriefingView: View {
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 4) {
-                Text("RADAR CONTACT")
+                Text("SELF LANDING")
                     .font(Theme.label(9))
                     .tracking(1.5)
                     .foregroundStyle(inkMuted)

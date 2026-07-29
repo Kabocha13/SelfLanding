@@ -1,4 +1,4 @@
-name: RadarContact
+name: SelfLanding
 options:
   bundleIdPrefix: com.shimoda
   deploymentTarget:
@@ -11,21 +11,21 @@ settings:
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     CODE_SIGN_STYLE: Automatic
 targets:
-  RadarContact:
+  SelfLanding:
     type: application
     platform: iOS
     sources:
-      - path: RadarContact
+      - path: SelfLanding
         excludes:
           - "**/.DS_Store"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.shimoda.RadarContact
+        PRODUCT_BUNDLE_IDENTIFIER: com.shimoda.SelfLanding
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
-      path: RadarContact/Info.plist
+      path: SelfLanding/Info.plist
       properties:
-        CFBundleDisplayName: RADAR CONTACT
+        CFBundleDisplayName: SELF LANDING
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -34,7 +34,7 @@ targets:
         NSLocalNetworkUsageDescription: 近くのiPhoneと直接接続して2人プレイを行うために使用します。
         NSBluetoothAlwaysUsageDescription: 機内モードでも2台のiPhoneを直接つなぐためにBluetoothを使用します。
         NSBonjourServices:
-          - _radar-contact._tcp
-          - _radar-contact._udp
+          - _self-landing._tcp
+          - _self-landing._udp
         ITSAppUsesNonExemptEncryption: false
         UIRequiresFullScreen: true

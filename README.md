@@ -1,11 +1,11 @@
-# RADAR CONTACT
+# SELF LANDING
 
 2人協力フライトゲーム（パイロット × 管制官）。iPhone同士を Multipeer Connectivity でオフライン接続します。  
 ソロモードも1台でプレイできます。
 
 ## 起動方法
 
-1. `RadarContact.xcodeproj` を Xcode で開く
+1. `SelfLanding.xcodeproj` を Xcode で開く
 2. 実機またはシミュレータで Run
 3. **協力プレイ**: ホームで役割を選択（片方はパイロット、もう片方は管制官）→ ペアコードで接続
 4. **ソロ**: ホーム下部「ソロモード」→ ブリーフィング → プレイ

@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct RadarContactApp: App {
+struct SelfLandingApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {

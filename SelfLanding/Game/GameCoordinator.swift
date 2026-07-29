@@ -3,7 +3,7 @@ import SwiftUI
 import simd
 import os.log
 
-private let log = Logger(subsystem: "com.shimoda.RadarContact", category: "game")
+private let log = Logger(subsystem: "com.shimoda.SelfLanding", category: "game")
 
 struct ATCLogEntry: Identifiable {
     enum Kind {

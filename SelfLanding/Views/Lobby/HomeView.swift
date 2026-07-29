@@ -50,7 +50,7 @@ struct HomeView: View {
     // MARK: - Hero
 
     private var hero: some View {
-        Text("RADAR CONTACT")
+        Text("SELF LANDING")
             .font(Theme.display(34))
             .tracking(2)
             .foregroundStyle(.white)

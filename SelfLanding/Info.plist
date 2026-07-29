@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>RADAR CONTACT</string>
+	<string>SELF LANDING</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -26,8 +26,8 @@
 	<string>機内モードでも2台のiPhoneを直接つなぐためにBluetoothを使用します。</string>
 	<key>NSBonjourServices</key>
 	<array>
-		<string>_radar-contact._tcp</string>
-		<string>_radar-contact._udp</string>
+		<string>_self-landing._tcp</string>
+		<string>_self-landing._udp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>近くのiPhoneと直接接続して2人プレイを行うために使用します。</string>
