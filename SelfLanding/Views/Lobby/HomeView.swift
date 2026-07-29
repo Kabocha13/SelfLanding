@@ -230,7 +230,7 @@ struct HomeView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("ソロモード")
                             .font(Theme.display(17, weight: .bold))
-                        Text("管制官なし。地図を見ながら自分で空港を見つけて着陸します。横画面・スコア制。")
+                        Text("管制官なし。地図を見ながら自分で空港を見つけて着陸します。横画面・スコア制。はじめてなら「練習」から。")
                             .font(Theme.caption)
                             .foregroundStyle(.white.opacity(0.5))
                             .fixedSize(horizontal: false, vertical: true)
@@ -239,12 +239,12 @@ struct HomeView: View {
 
                 HStack(spacing: 10) {
                     Button {
-                        guideMode = .solo
+                        onSelectSolo(.tutorial)
                     } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: "book")
+                            Image(systemName: "graduationcap")
                                 .font(Theme.caption.weight(.semibold))
-                            Text("遊び方")
+                            Text("遊び方（練習）")
                                 .font(Theme.caption.weight(.semibold))
                         }
                         .foregroundStyle(Theme.lcdAmber)

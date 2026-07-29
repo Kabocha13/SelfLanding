@@ -456,7 +456,7 @@ final class FlightSimulator {
     }
 
     private func maybeBirdStrike(dt: Double, out: inout TickOutput) {
-        guard mission.isSoloScenario, hasLiftedOff, birdStrikeCooldown <= 0 else { return }
+        guard mission.isSoloScenario, !mission.isTutorial, hasLiftedOff, birdStrikeCooldown <= 0 else { return }
         let birdRisk = SoloHazardField.intensity(
             .bird,
             at: state.position,
@@ -474,7 +474,7 @@ final class FlightSimulator {
     }
 
     private func maybeWindShear(out: inout TickOutput) {
-        guard mission.isSoloScenario, hasLiftedOff else { return }
+        guard mission.isSoloScenario, !mission.isTutorial, hasLiftedOff else { return }
         guard state.simTime >= nextWindShearCheck else { return }
         nextWindShearCheck = state.simTime + Double.random(in: 55...95)
 

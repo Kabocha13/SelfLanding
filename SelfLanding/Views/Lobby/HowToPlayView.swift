@@ -4,7 +4,6 @@ import SwiftUI
 enum HowToPlayMode: String, Identifiable, CaseIterable {
     case pilot
     case atc
-    case solo
 
     var id: String { rawValue }
 
@@ -16,7 +15,6 @@ enum HowToPlayMode: String, Identifiable, CaseIterable {
         switch self {
         case .pilot: return "パイロット"
         case .atc: return "管制官"
-        case .solo: return "ソロ"
         }
     }
 
@@ -24,7 +22,6 @@ enum HowToPlayMode: String, Identifiable, CaseIterable {
         switch self {
         case .pilot: return "パイロットの遊び方"
         case .atc: return "管制官の遊び方"
-        case .solo: return "ソロモードの遊び方"
         }
     }
 
@@ -32,7 +29,6 @@ enum HowToPlayMode: String, Identifiable, CaseIterable {
         switch self {
         case .pilot: return Theme.cyan
         case .atc: return Theme.magenta
-        case .solo: return Theme.lcdAmber
         }
     }
 }
@@ -381,7 +377,6 @@ struct HowToPlayView: View {
         switch mode {
         case .pilot: return pilotSections
         case .atc: return atcSections
-        case .solo: return soloSections
         }
     }
 
@@ -521,114 +516,6 @@ struct HowToPlayView: View {
         ]
     }
 
-    private var soloSections: [GuideSection] {
-        [
-            GuideSection(
-                title: "コックピットの見方",
-                block: .figure(
-                    GuideFigure(
-                        image: "GuideSoloCockpit",
-                        aspect: 1500.0 / 732.0,
-                        markers: [
-                            (1, 0.060, 0.26),
-                            (2, 0.132, 0.26),
-                            (3, 0.420, 0.11),
-                            (4, 0.930, 0.30),
-                            (5, 0.156, 0.74),
-                            (6, 0.469, 0.74),
-                            (7, 0.745, 0.74),
-                            (8, 0.902, 0.74),
-                        ],
-                        legend: [
-                            (1, "燃料", "満タンでおよそ30分。切れると墜落"),
-                            (2, "出力", "上げると速くなる。上昇にも出力が必要"),
-                            (3, "計器", "速度・姿勢・高度・針路。着陸条件を満たすと数字が緑になる"),
-                            (4, "距離／着陸／損傷", "空港までの距離と、合わせるべき滑走路の向き"),
-                            (5, "地図", "自機・空港・他機・危険帯（下で詳しく）"),
-                            (6, "ヨーク", "左右で旋回、上下で上昇・降下"),
-                            (7, "記録", "起きたことの履歴"),
-                            (8, "アナウンスとスコア", "客室アナウンスのボタンと、現在の点数"),
-                        ]
-                    )
-                )
-            ),
-            GuideSection(
-                title: "地図の見方",
-                block: .figure(
-                    GuideFigure(
-                        image: "GuideSoloMap",
-                        aspect: 768.0 / 580.0,
-                        markers: [
-                            (1, 0.52, 0.33),
-                            (2, 0.84, 0.36),
-                            (3, 0.70, 0.64),
-                            (4, 0.30, 0.68),
-                            (5, 0.20, 0.83),
-                        ],
-                        legend: [
-                            (1, "自機", "水色。とがっている向きが今の針路"),
-                            (2, "到着空港", "緑の円が着陸できる範囲。矢印が滑走路の向き"),
-                            (3, "最終進入", "緑の破線。ここに乗ってから空港へ入る"),
-                            (4, "危険帯", "紫の等高線。内側ほど雷雲・鳥・強風が起きやすい"),
-                            (5, "他機", "赤。数字はその機の高度"),
-                        ]
-                    )
-                )
-            ),
-            GuideSection(
-                title: "着陸の条件",
-                note: "許可・車輪・フラップは不要。この4つだけ。",
-                block: .checks([
-                    "空港の円の中（半径 1,500 m）",
-                    "針路が滑走路の向き ±25°",
-                    "高度 1,200 ft 未満",
-                    "速度 175 kt 未満",
-                ])
-            ),
-            GuideSection(
-                title: "墜落する原因",
-                note: "ソロに山と最低高度のルールはありません。",
-                block: .warns([
-                    "他機に接近しすぎる",
-                    "燃料が尽きる",
-                    "高度を0まで下げて地面に接触する",
-                ])
-            ),
-            GuideSection(
-                title: "ハザード",
-                collapsible: true,
-                block: .rows([
-                    ("雷雲", "中は激しく揺れ、燃料の減りが1.7倍"),
-                    ("鳥", "ぶつかると損傷。出力が落ち、計器が乱れ、燃料が漏れる"),
-                    ("強風", "急に高度を持っていかれる"),
-                ])
-            ),
-            GuideSection(
-                title: "客室アナウンス",
-                note: "乗客の快適さが点になる。揺れているかどうかが判定の軸。",
-                collapsible: true,
-                block: .rows([
-                    ("機内食 ×3", "押してから3秒間 揺れなければ +100、揺れたら −100"),
-                    ("機内挨拶 ×1", "10秒間ヨークも出力も動かさなければ +250、動かすと −200"),
-                    ("シートベルト", "揺れているのに「任意着用」だと毎秒 −3.2。穏やかなのに「着用指示」のままだと毎秒 −1"),
-                    ("まもなく着陸", "押してから60秒以内に着陸すれば +900、超えると −900"),
-                ])
-            ),
-            GuideSection(
-                title: "スコア（10,000点満点）",
-                note: "墜落・リタイアで終わると、合計が35%になる。",
-                collapsible: true,
-                block: .rows([
-                    ("残り燃料", "最大 2,000。残っているほど高い"),
-                    ("ニアミス", "2,000 から1回ごとに −700"),
-                    ("飛行時間", "最大 2,000。早く着くほど高く、16分で0"),
-                    ("乗り心地", "最大 2,000。損傷・鳥・揺れ・強風で減る"),
-                    ("他機接近", "2,000 から1回ごとに −350"),
-                    ("アナウンス", "上の客室アナウンスの合計"),
-                ])
-            ),
-        ]
-    }
 }
 
 /// Screenshot with numbered markers. Marker positions are normalized to the image.

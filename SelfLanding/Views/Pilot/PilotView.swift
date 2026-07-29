@@ -84,6 +84,7 @@ struct PilotView: View {
         let powerRail: CGFloat = 62
         let statusRail: CGFloat = 104
         let announceRail: CGFloat = 56
+        let coach = game.tutorialStep?.target
 
         // Keep side margins smaller than before, but don't let panels grow past a usable size.
         let availableWidth = max(0, canvasSize.width - max(6, safeLeading) - max(6, safeTrailing))
@@ -111,13 +112,16 @@ struct PilotView: View {
                 )
                 .frame(width: powerRail)
                 .frame(maxHeight: .infinity)
+                .tutorialHighlight(coach == .throttle)
 
                 soloAttitudePanel(state)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .tutorialHighlight(coach == .instruments)
 
                 SoloNavInstruments(mission: game.mission, state: state, stackedCards: true)
                     .frame(width: statusRail)
                     .frame(maxHeight: .infinity)
+                    .tutorialHighlight(coach == .status)
             }
             .frame(maxHeight: .infinity)
             .frame(minHeight: 0)
@@ -128,27 +132,37 @@ struct PilotView: View {
                         mission: mission,
                         state: state,
                         damagePct: state.damagePct,
+                        showHazards: !game.isTutorial,
                         stormOffsets: game.stormOffsets,
                         compactChrome: true
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .frame(minHeight: 0)
                     .cockpitBezel(cornerRadius: 8)
+                    .tutorialHighlight(coach == .map)
                 }
 
                 CockpitYoke(controls: $game.flightControls)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .frame(minHeight: 0)
+                    .tutorialHighlight(coach == .yoke)
 
                 HStack(spacing: gap) {
-                    SoloPilotPanel(game: game, state: state, showsMap: false, logsOnly: true)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .frame(minHeight: 0)
+                    Group {
+                        if game.isTutorial {
+                            SoloTutorialPanel(game: game)
+                        } else {
+                            SoloPilotPanel(game: game, state: state, showsMap: false, logsOnly: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minHeight: 0)
 
                     SoloAnnounceRail(game: game)
                         .frame(width: announceRail)
                         .frame(maxHeight: .infinity)
                         .frame(minHeight: 0)
+                        .tutorialHighlight(coach == .announce)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .frame(minHeight: 0)

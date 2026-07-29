@@ -36,7 +36,7 @@ struct BriefingView: View {
         }
         .sheet(isPresented: $showGuide) {
             HowToPlayView(
-                initialMode: game.isSolo ? .solo : .coop(game.role),
+                initialMode: .coop(game.role),
                 difficulty: mission.difficulty,
                 locked: true
             ) {
@@ -80,18 +80,23 @@ struct BriefingView: View {
                 .tracking(2)
                 .foregroundStyle(.white.opacity(0.45))
             Spacer()
-            Button {
-                showGuide = true
-            } label: {
-                Image(systemName: "questionmark")
-                    .font(Theme.callout.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.7))
-                    .padding(10)
-                    .background(Color.white.opacity(0.08))
-                    .clipShape(Circle())
+            if game.isSolo {
+                // Solo teaches itself through the tutorial flight.
+                Color.clear.frame(width: 36, height: 36)
+            } else {
+                Button {
+                    showGuide = true
+                } label: {
+                    Image(systemName: "questionmark")
+                        .font(Theme.callout.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.7))
+                        .padding(10)
+                        .background(Color.white.opacity(0.08))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("遊び方")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("遊び方")
         }
         .padding(.horizontal, 20)
         .padding(.top, 8)

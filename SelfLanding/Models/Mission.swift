@@ -137,6 +137,8 @@ struct Mission {
     let fuelEnduranceSec: Double
 
     var isSoloScenario: Bool { scenarioID != nil }
+    /// Calm practice flight: hazards are suppressed so the coaching stays readable.
+    var isTutorial: Bool { scenarioID == .tutorial }
 
     /// Co-op random mission
     init(seed: UInt64, difficulty: Difficulty = .normal) {

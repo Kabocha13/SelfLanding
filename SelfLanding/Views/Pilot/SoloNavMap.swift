@@ -30,7 +30,9 @@ struct SoloNavMap: View {
                                 .font(Theme.label(7))
                                 .foregroundStyle(Theme.lcdGreen.opacity(0.5))
                             Spacer(minLength: 0)
-                            hazardLegend(compact: true)
+                            if showHazards {
+                                hazardLegend(compact: true)
+                            }
                         }
                         .padding(.horizontal, 5)
                         .padding(.top, 4)

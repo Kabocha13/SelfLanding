@@ -83,7 +83,7 @@ struct ResultView: View {
                 .font(Theme.largeTitle)
 
             Text(outcome.isWin
-                 ? (game.isSolo ? "ソロフライト成功" : "協力フライト成功")
+                 ? (game.isTutorial ? "練習フライト完了" : game.isSolo ? "ソロフライト成功" : "協力フライト成功")
                  : "フライト失敗")
                 .font(Theme.subheadline)
                 .foregroundStyle(.secondary)

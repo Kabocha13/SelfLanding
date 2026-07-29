@@ -3,16 +3,19 @@ import simd
 
 enum ScenarioID: String, Codable, CaseIterable, Equatable {
     case solo
+    case tutorial
 
     var title: String {
         switch self {
         case .solo: return "ソロモード"
+        case .tutorial: return "チュートリアル"
         }
     }
 
     var shortTitle: String {
         switch self {
         case .solo: return "ソロ"
+        case .tutorial: return "練習"
         }
     }
 
@@ -20,6 +23,8 @@ enum ScenarioID: String, Codable, CaseIterable, Equatable {
         switch self {
         case .solo:
             return "管制なしで、ランダム配置の空港へ自力着陸するソロフライト。"
+        case .tutorial:
+            return "飛びながら操作を覚える練習フライト。画面の指示どおりに操作する。"
         }
     }
 
@@ -30,6 +35,12 @@ enum ScenarioID: String, Codable, CaseIterable, Equatable {
                 "着陸滑走路の向きに最終進入を合わせる必要がある",
                 "地図の等高線はハザードの発生しやすさ（雷雲・鳥・強風）",
                 "雷雲は移動する / 他機あり",
+            ]
+        case .tutorial:
+            return [
+                "天候は穏やか・他機なし・燃料は十分",
+                "画面右下のカードに次にやることが出る",
+                "光っているパネルが、そのとき使う操作",
             ]
         }
     }
@@ -81,7 +92,48 @@ enum SoloScenario {
         switch id {
         case .solo:
             return randomSolo(seed: seed)
+        case .tutorial:
+            return tutorial(seed: seed)
         }
+    }
+
+    /// Fixed calm layout: no storms, no traffic, no hazards, generous fuel.
+    /// Starts off the extended centerline so the player has a real turn to make.
+    private static func tutorial(seed: UInt64) -> Mission {
+        let arrPos = SIMD2<Double>(0, 0)
+        let arrHeading = 90.0
+        let arrival = Runway(threshold: arrPos, headingDeg: arrHeading, lengthM: 3_000)
+
+        // 13 km out, approaching from the north-west, nose 40° off the airport.
+        let startPos = arrPos + Geo.headingVector(315) * 13_000
+        let startHeading = Geo.normalizeDeg(Geo.bearing(from: startPos, to: arrPos) + 40)
+            .rounded(toMultiple: 5)
+
+        return Mission(
+            seed: seed,
+            difficulty: .easy,
+            callsign: "TRN001",
+            runway: arrival,
+            mountains: [],
+            storms: [],
+            traffic: [],
+            startPosition: startPos,
+            startHeadingDeg: startHeading,
+            startAltitudeFt: 3_800,
+            startSpeedKt: 220,
+            worldRadiusM: 30_000,
+            startFuelPct: 100,
+            minEnrouteAltitudeFt: 0,
+            approachSafeRadiusM: 30_000,
+            scenarioID: .tutorial,
+            departureRunway: nil,
+            departureAirport: nil,
+            arrivalAirport: AirportRef(code: "HND", name: "羽田", position: arrPos),
+            requiresLandingClearance: false,
+            startOnGround: false,
+            birdStrikeZones: [],
+            fuelEnduranceSec: 5_400
+        )
     }
 
     /// Mid-range airborne start → randomly placed arrival with misaligned runway.

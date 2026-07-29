@@ -90,6 +90,9 @@ final class GameCoordinator: ObservableObject {
     @Published private(set) var greetingAnnounceRemaining = 1
     /// Solo: cabin greeting is in its 10s no-input window.
     @Published private(set) var greetingPending = false
+    /// Tutorial: index into SoloTutorial.steps.
+    @Published private(set) var tutorialIndex = 0
+    private var tutorialStartThrottle = ManualFlightControls().throttle
 
     // ATC side
     @Published private(set) var latestSnapshot: AircraftSnapshot?
@@ -335,6 +338,8 @@ final class GameCoordinator: ObservableObject {
         isAirborne = sim.hasLiftedOff
         pilotState = sim.state
         stormOffsets = sim.stormOffsets
+        tutorialIndex = 0
+        tutorialStartThrottle = sim.controls.throttle
         lastTickDate = Date()
         tickCounter = 0
         let startTitle = mission.startOnGround ? "離陸準備" : "離陸"
@@ -463,6 +468,9 @@ final class GameCoordinator: ObservableObject {
             )
             refreshLiveSoloScore(from: sim)
         }
+        if isTutorial {
+            updateTutorial()
+        }
         FlightAmbientSound.updateThrottle(flightControls.throttle)
 
         if tickCounter % 3 == 0, !inStorm {
@@ -539,6 +547,7 @@ final class GameCoordinator: ObservableObject {
     }
 
     private func maybeFireIdleWeatherEvent(sim: FlightSimulator, inStorm: Bool) {
+        guard !isTutorial else { return }
         let t = sim.state.simTime
         guard t >= nextIdleEventAfterSimTime else { return }
         guard !inStorm else { return }
@@ -771,6 +780,51 @@ final class GameCoordinator: ObservableObject {
             position: pilotState?.position
         )
         if let sim = simulator { refreshLiveSoloScore(from: sim) }
+    }
+
+    // MARK: - Tutorial
+
+    var isTutorial: Bool { scenarioID == .tutorial }
+
+    var tutorialStep: TutorialStep? {
+        guard isTutorial, tutorialIndex < SoloTutorial.steps.count else { return nil }
+        return SoloTutorial.steps[tutorialIndex]
+    }
+
+    var tutorialStepCount: Int { SoloTutorial.steps.count }
+
+    /// Live line for the current step (e.g. remaining degrees / feet).
+    var tutorialProgressText: String? {
+        guard let step = tutorialStep, let progress = step.progress,
+              let snapshot = tutorialSnapshot()
+        else { return nil }
+        return progress(snapshot)
+    }
+
+    /// Advances the steps that just wait for the player to read them.
+    func advanceTutorial() {
+        guard let step = tutorialStep, step.waitsForTap else { return }
+        tutorialIndex += 1
+    }
+
+    private func tutorialSnapshot() -> TutorialSnapshot? {
+        guard let state = pilotState, let mission else { return nil }
+        return TutorialSnapshot(
+            state: state,
+            controls: flightControls,
+            mission: mission,
+            startThrottle: tutorialStartThrottle,
+            landingAnnouncePending: landingAnnouncePending
+        )
+    }
+
+    private func updateTutorial() {
+        guard let step = tutorialStep, let isDone = step.isDone,
+              let snapshot = tutorialSnapshot()
+        else { return }
+        if isDone(snapshot) {
+            tutorialIndex += 1
+        }
     }
 
     private var isCabinShaking: Bool {
@@ -1079,6 +1133,8 @@ final class GameCoordinator: ObservableObject {
         mealJudgmentPending = false
         greetingAnnounceRemaining = 1
         greetingPending = false
+        tutorialIndex = 0
+        tutorialStartThrottle = ManualFlightControls().throttle
         flightControls = ManualFlightControls()
         aircraftSystems = AircraftSystems()
         if autoReady {
