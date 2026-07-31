@@ -93,21 +93,90 @@ struct CockpitAnnunciatorBar: View {
 }
 
 func annunciatorLamp(_ label: String, active: Bool, color: Color) -> some View {
-    Text(label)
-        .font(Theme.label(9))
-        .tracking(0.5)
-        .foregroundStyle(active ? .black : color.opacity(0.45))
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(
-            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                .fill(active ? color : color.opacity(0.08))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 3, style: .continuous)
-                        .stroke(color.opacity(active ? 1 : 0.35), lineWidth: 1)
-                )
-        )
-        .shadow(color: active ? color.opacity(0.55) : .clear, radius: 6)
+    let lamp = CockpitLampColor.matching(color, active: active)
+    return HStack(spacing: 5) {
+        CockpitLamp(color: lamp, height: 24)
+        Text(label)
+            .font(Theme.label(9))
+            .tracking(0.5)
+            .foregroundStyle(lamp.captionColor)
+    }
+    .padding(.horizontal, 6)
+    .padding(.vertical, 3)
+    .background(
+        RoundedRectangle(cornerRadius: 3, style: .continuous)
+            .fill(Color.black.opacity(0.5))
+            .overlay(
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .stroke(Theme.bezel.opacity(active ? 0.9 : 0.5), lineWidth: 1)
+            )
+    )
+}
+
+// MARK: - Annunciator hardware
+
+/// Lit states available from the annunciator pushbutton artwork.
+enum CockpitLampColor: String {
+    case red = "CockpitLampRed"
+    case green = "CockpitLampGreen"
+    case white = "CockpitLampWhite"
+    case off = "CockpitLampOff"
+
+    /// Nearest lens for a Theme accent; anything unlit falls through to `.off`.
+    static func matching(_ color: Color, active: Bool) -> CockpitLampColor {
+        guard active else { return .off }
+        switch color {
+        case Theme.alertRed, Theme.magenta: return .red
+        case Theme.lcdGreen, Theme.accent, Theme.cyan: return .green
+        default: return .white
+        }
+    }
+
+    /// Text colour for a caption sitting next to the lamp.
+    var captionColor: Color {
+        switch self {
+        case .red: return Theme.alertRed
+        case .green: return Theme.lcdGreen
+        case .white: return .white.opacity(0.9)
+        case .off: return .white.opacity(0.35)
+        }
+    }
+}
+
+/// Annunciator pushbutton: lit lens on top, press pad below. Artwork is 0.705:1 (w:h).
+struct CockpitLamp: View {
+    let color: CockpitLampColor
+    var height: CGFloat = 26
+
+    var body: some View {
+        Image(color.rawValue)
+            .resizable()
+            .interpolation(.high)
+            .antialiased(true)
+            .scaledToFit()
+            .frame(height: height)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Moulded grip knob shared by the throttle and the systems levers.
+/// The artwork is always used upright — grip slots run across the direction of travel
+/// whichever way the track points, so it is never rotated.
+struct CockpitLeverKnob: View {
+    /// Width-to-height ratio of the artwork.
+    static let aspect: CGFloat = 1.5
+
+    let width: CGFloat
+    let height: CGFloat
+
+    var body: some View {
+        Image("CockpitLeverKnob")
+            .resizable()
+            .interpolation(.high)
+            .antialiased(true)
+            .frame(width: width, height: height)
+            .accessibilityHidden(true)
+    }
 }
 
 // MARK: - Primary flight display cluster
@@ -575,9 +644,10 @@ struct CockpitThrottleQuadrant: View {
         ("最大", 1),
     ]
 
-    private var handleWidth: CGFloat { compact ? 28 : 34 }
-    private var handleHeight: CGFloat { compact ? 22 : 28 }
     private var trackHeight: CGFloat { compact ? 32 : 40 }
+    /// Knob short axis when the quadrant lies flat; the long axis follows the artwork ratio.
+    private var handleHeight: CGFloat { trackHeight - 8 }
+    private var handleWidth: CGFloat { handleHeight * CockpitLeverKnob.aspect }
 
     var body: some View {
         Group {
@@ -639,8 +709,7 @@ struct CockpitThrottleQuadrant: View {
                         }
                     }
 
-                    throttleHandle(horizontal: true)
-                        .frame(width: handleWidth, height: trackHeight - 8)
+                    CockpitLeverKnob(width: handleWidth, height: handleHeight)
                         .offset(x: knobX)
                 }
                 .frame(height: trackHeight)
@@ -671,7 +740,10 @@ struct CockpitThrottleQuadrant: View {
 
             GeometryReader { geo in
                 let trackH = geo.size.height
-                let travel = max(1, trackH - handleHeight)
+                // Knob spans the rail and stays short along the travel axis.
+                let knobW = max(18, geo.size.width - 8)
+                let knobH = knobW / CockpitLeverKnob.aspect
+                let travel = max(1, trackH - knobH)
                 let knobY = (1 - controls.throttle) * travel
 
                 ZStack(alignment: .top) {
@@ -684,11 +756,10 @@ struct CockpitThrottleQuadrant: View {
 
                     Capsule()
                         .fill(Theme.lcdAmber.opacity(0.28))
-                        .frame(height: max(handleHeight * 0.4, CGFloat(controls.throttle) * trackH))
+                        .frame(height: max(knobH * 0.4, CGFloat(controls.throttle) * trackH))
                         .frame(maxHeight: .infinity, alignment: .bottom)
 
-                    throttleHandle(horizontal: false)
-                        .frame(width: geo.size.width - 8, height: handleHeight)
+                    CockpitLeverKnob(width: knobW, height: knobH)
                         .offset(y: knobY)
                 }
                 .contentShape(Capsule())
@@ -704,39 +775,6 @@ struct CockpitThrottleQuadrant: View {
         }
     }
 
-    private func throttleHandle(horizontal: Bool) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [Color(white: 0.42), Color(white: 0.26)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .stroke(Color.black.opacity(0.5), lineWidth: 1)
-                )
-            if horizontal {
-                VStack(spacing: 3) {
-                    ForEach(0..<3, id: \.self) { _ in
-                        Capsule()
-                            .fill(Color.black.opacity(0.25))
-                            .frame(width: compact ? 12 : 16, height: 3)
-                    }
-                }
-            } else {
-                HStack(spacing: 3) {
-                    ForEach(0..<3, id: \.self) { _ in
-                        Capsule()
-                            .fill(Color.black.opacity(0.25))
-                            .frame(width: 3, height: compact ? 10 : 12)
-                    }
-                }
-            }
-        }
-    }
 }
 
 // MARK: - Fuel

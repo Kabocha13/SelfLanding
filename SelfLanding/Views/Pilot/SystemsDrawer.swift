@@ -146,7 +146,8 @@ struct CockpitOverheadPanel: View {
                     label: "着陸灯",
                     sublabel: systems.landingLights ? "オン" : "オフ",
                     isOn: $systems.landingLights,
-                    accent: Theme.lcdAmber
+                    accent: Theme.lcdAmber,
+                    lamp: .white
                 )
             }
         }
@@ -199,6 +200,7 @@ struct CockpitSystemsSidebar: View {
                 sublabel: systems.landingLights ? "オン" : "オフ",
                 isOn: $systems.landingLights,
                 accent: Theme.lcdAmber,
+                lamp: .white,
                 sidebar: true
             )
         }
@@ -214,6 +216,8 @@ struct CockpitToggleSwitch: View {
     let sublabel: String
     @Binding var isOn: Bool
     var accent: Color
+    /// Lens colour shown while the switch is ON.
+    var lamp: CockpitLampColor = .green
     var sidebar: Bool = false
     /// When true, switch stays ON and cannot be toggled off (e.g. gear on runway).
     var isLockedOn: Bool = false
@@ -233,28 +237,7 @@ struct CockpitToggleSwitch: View {
                     .minimumScaleFactor(sidebar ? 0.5 : 0.7)
                     .allowsTightening(true)
 
-                ZStack(alignment: isOn ? .bottom : .top) {
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(Color.black.opacity(0.45))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .stroke(isLockedOn ? accent.opacity(0.55) : Theme.bezel, lineWidth: 1)
-                        )
-
-                    RoundedRectangle(cornerRadius: 3, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: isOn
-                                    ? [accent, accent.opacity(0.7)]
-                                    : [Color(white: 0.35), Color(white: 0.22)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .frame(height: sidebar ? 14 : 18)
-                        .padding(3)
-                }
-                .frame(height: sidebar ? 36 : 44)
+                CockpitLamp(color: isOn ? lamp : .off, height: sidebar ? 38 : 46)
 
                 Text(isLockedOn ? "固定" : sublabel)
                     .font(Theme.instrument(sidebar ? 9 : 10, weight: .bold))
@@ -355,25 +338,9 @@ struct PullOutLever: View {
                         .foregroundStyle(.white.opacity(0.3))
                         .padding(.leading, 10)
 
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [Color(white: 0.38), Color(white: 0.24)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .stroke(accent.opacity(0.8), lineWidth: 1.5)
-                            )
-                        Image(systemName: "line.3.horizontal")
-                            .font(Theme.caption.weight(.bold))
-                            .foregroundStyle(accent)
-                    }
-                    .frame(width: 44, height: 34)
-                    .offset(x: x)
+                    CockpitLeverKnob(width: 48, height: 32)
+                        .shadow(color: accent.opacity(progress > 0.55 ? 0.45 : 0.2), radius: 5)
+                        .offset(x: x)
                 }
                 .contentShape(Rectangle())
                 .gesture(
