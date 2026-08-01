@@ -225,6 +225,7 @@ struct CockpitToggleSwitch: View {
     var body: some View {
         Button {
             guard !isLockedOn else { return }
+            SwitchToggleSound.playClick()
             withAnimation(.spring(response: 0.22, dampingFraction: 0.75)) {
                 isOn.toggle()
             }
