@@ -238,9 +238,14 @@ struct CockpitToggleSwitch: View {
                     .minimumScaleFactor(sidebar ? 0.5 : 0.7)
                     .allowsTightening(true)
 
-                // The switch rocks over centre: lit lens sits low once the system is ON.
+                // Rocks over its centre hinge like a real panel switch — the lens tips
+                // through edge-on and ends up low once the system is ON.
                 CockpitLamp(color: isOn ? lamp : .off, height: sidebar ? 38 : 46)
-                    .rotationEffect(.degrees(isOn ? 180 : 0))
+                    .rotation3DEffect(
+                        .degrees(isOn ? 180 : 0),
+                        axis: (x: 1, y: 0, z: 0),
+                        perspective: 0.6
+                    )
 
                 Text(isLockedOn ? "固定" : sublabel)
                     .font(Theme.instrument(sidebar ? 9 : 10, weight: .bold))
