@@ -159,12 +159,12 @@ final class GameCoordinator: ObservableObject {
     private var mealJudgmentHadShake = false
     private var greetingAnnounceUsesLeft = 1
     private var greetingEndsAt: Double?
-    /// Sim time the next call light comes on; scheduled 1–5s after the previous one clears.
+    /// Sim time the next call light comes on; scheduled 5–10s after the previous one clears.
     private var nextCabinCallAt: Double?
     /// Sim time the lit call light gives up and counts as ignored.
     private var cabinCallExpiresAt: Double?
     private let cabinCallGraceSec = 5.0
-    private let cabinCallIntervalRange = 1.0...5.0
+    private let cabinCallIntervalRange = 5.0...10.0
     /// When true, the sim tick yields so modal UI stays responsive.
     private var isPausedForUI = false
 
@@ -366,6 +366,11 @@ final class GameCoordinator: ObservableObject {
 
     private func startPlaying() {
         guard let mission else { return }
+        // Charged here rather than when the level is picked: a player who reads
+        // the briefing and backs out has not flown anything.
+        if isSolo, let scenarioID {
+            SoloPlayCredits.shared.consume(scenario: scenarioID)
+        }
         phase = .playing
         UIApplication.shared.isIdleTimerDisabled = true
         FlightAmbientSound.start()

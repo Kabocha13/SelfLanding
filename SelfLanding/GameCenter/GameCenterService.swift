@@ -86,7 +86,7 @@ final class GameCenterService: ObservableObject {
     /// True if the standard Game Center sign-in could be put on screen.
     @discardableResult
     func presentSignIn() -> Bool {
-        guard let signInViewController, let host = Self.topViewController() else { return false }
+        guard let signInViewController, let host = RootPresenter.top() else { return false }
         self.signInViewController = nil
         host.present(signInViewController, animated: true)
         return true
@@ -260,19 +260,4 @@ final class GameCenterService: ObservableObject {
     private static let pendingKey = "seasonPendingSubmissions"
     private static func bestKey(_ season: Season) -> String { "seasonBest.\(season.id)" }
     private static func rulesKey(_ season: Season) -> String { "seasonRules.\(season.id)" }
-
-    // MARK: - Presentation
-
-    static func topViewController() -> UIViewController? {
-        let windows = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-        guard var top = (windows.first { $0.isKeyWindow } ?? windows.first)?.rootViewController else {
-            return nil
-        }
-        while let presented = top.presentedViewController {
-            top = presented
-        }
-        return top
-    }
 }

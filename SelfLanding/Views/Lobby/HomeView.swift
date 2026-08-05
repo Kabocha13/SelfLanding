@@ -16,6 +16,14 @@ struct HomeView: View {
     @ObservedObject private var ranking = GameCenterService.shared
     @State private var showRanking = false
     @State private var signInUnavailable = false
+    @ObservedObject private var credits = SoloPlayCredits.shared
+    @ObservedObject private var ads = RewardedAdManager.shared
+    @State private var showCredits = false
+    /// The credits sheet was opened on the way into a flight, not to stockpile.
+    @State private var creditsSheetLeadsToFlight = false
+    /// Deferred so the store is presented after the credits sheet has finished
+    /// dismissing — SwiftUI drops a sheet raised while another is on its way out.
+    @State private var openStoreAfterCredits = false
 
     private var soloDifficulty: Difficulty {
         let stored = Difficulty(rawValue: soloDifficultyRaw) ?? .easy
@@ -65,6 +73,28 @@ struct HomeView: View {
             StoreView(store: store) { showStore = false }
                 .presentationBackground(Theme.bg)
                 .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showCredits, onDismiss: {
+            guard openStoreAfterCredits else { return }
+            openStoreAfterCredits = false
+            showStore = true
+        }) {
+            SoloCreditsView(
+                credits: credits,
+                ads: ads,
+                onStart: creditsSheetLeadsToFlight ? {
+                    let level = soloDifficulty
+                    showCredits = false
+                    onSelectSolo(.solo, level)
+                } : nil,
+                onOpenStore: {
+                    openStoreAfterCredits = true
+                    showCredits = false
+                },
+                onClose: { showCredits = false }
+            )
+            .presentationBackground(Theme.bg)
+            .presentationDragIndicator(.visible)
         }
         .rankingSheet(service: ranking, isPresented: $showRanking)
         .alert("Game Center にサインインしていません", isPresented: $signInUnavailable) {
@@ -273,10 +303,13 @@ struct HomeView: View {
         card(m) {
             cardHeader(
                 m,
-                kicker: "1人で遊ぶ",
+                kicker: credits.isExempt ? "1人で遊ぶ" : "のこり \(credits.remaining)回",
                 icon: "map",
                 color: Theme.lcdAmber,
-                title: "ソロモード"
+                title: "ソロモード",
+                // Tappable only when flights are actually being counted, and it
+                // is how the player banks a few before going offline.
+                kickerAction: credits.isExempt ? nil : { openCreditsSheet(leadingToFlight: false) }
             )
 
             flex(m)
@@ -285,12 +318,25 @@ struct HomeView: View {
 
             HStack(spacing: m.buttonGap) {
                 tutorialButton(m, color: Theme.lcdAmber) { onSelectSolo(.tutorial, .easy) }
-                startButton(m, "はじめる", color: Theme.lcdAmber) {
-                    onSelectSolo(.solo, soloDifficulty)
-                }
+                startButton(m, "はじめる", color: Theme.lcdAmber, action: startSolo)
             }
 
         }
+    }
+
+    /// Out of flights sends the player to the ad sheet rather than refusing the
+    /// tap — the sheet is the only place that explains what is going on.
+    private func startSolo() {
+        guard credits.canStart(scenario: .solo) else {
+            openCreditsSheet(leadingToFlight: true)
+            return
+        }
+        onSelectSolo(.solo, soloDifficulty)
+    }
+
+    private func openCreditsSheet(leadingToFlight: Bool) {
+        creditsSheetLeadsToFlight = leadingToFlight
+        showCredits = true
     }
 
     /// 鬼 stays out of the list until it is earned — it appears as a reward
@@ -383,12 +429,16 @@ struct HomeView: View {
             )
     }
 
+    /// With `kickerAction` the kicker becomes a chip instead of a caption. It
+    /// stays shorter than the title beside it, so the header height — and with
+    /// it the whole one-screen layout — is unchanged either way.
     private func cardHeader(
         _ m: HomeMetrics,
         kicker: String,
         icon: String,
         color: Color,
-        title: String
+        title: String,
+        kickerAction: (() -> Void)? = nil
     ) -> some View {
         HStack(spacing: 9) {
             Image(systemName: icon)
@@ -397,12 +447,33 @@ struct HomeView: View {
             Text(title)
                 .font(Theme.display(m.modeTitle, weight: .bold))
             Spacer(minLength: 6)
-            Text(kicker)
-                .font(Theme.label(m.kicker))
-                .tracking(0.8)
-                .foregroundStyle(.white.opacity(0.4))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+            if let kickerAction {
+                Button(action: kickerAction) {
+                    HStack(spacing: 4) {
+                        Text(kicker)
+                            .font(Theme.label(m.kicker))
+                            .tracking(0.8)
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: m.kicker * 1.1, weight: .semibold))
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .foregroundStyle(color)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Capsule(style: .continuous).fill(color.opacity(0.13)))
+                    .overlay(Capsule(style: .continuous).stroke(color.opacity(0.4), lineWidth: 1))
+                    .contentShape(Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text(kicker)
+                    .font(Theme.label(m.kicker))
+                    .tracking(0.8)
+                    .foregroundStyle(.white.opacity(0.4))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
         }
     }
 

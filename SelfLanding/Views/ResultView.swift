@@ -19,11 +19,33 @@ struct ResultView: View {
     @ObservedObject private var ranking = GameCenterService.shared
     @State private var showRanking = false
     @State private var signInUnavailable = false
+    @ObservedObject private var credits = SoloPlayCredits.shared
+    @ObservedObject private var ads = RewardedAdManager.shared
+    @State private var showCredits = false
+    @State private var showStore = false
+    /// Deferred to the credits sheet's dismissal — SwiftUI drops a sheet raised
+    /// while another is still on its way out.
+    @State private var openStoreAfterCredits = false
 
     private var stars: Int { stats.stars(outcome: outcome) }
 
     private var mapEvents: [FlightLogEntry] {
         stats.timeline.filter { $0.position != nil }
+    }
+
+    /// The other way into a solo flight, and the one that would otherwise be
+    /// free: the coordinator re-briefs in place, so without this the result
+    /// screen would hand out unlimited flights.
+    private func restart() {
+        if let onRestart {
+            onRestart()
+            return
+        }
+        guard game.isSolo, !game.isTutorial, !credits.canStart(scenario: .solo) else {
+            game.requestRestart()
+            return
+        }
+        showCredits = true
     }
 
     private var restartLabel: String {
@@ -62,13 +84,7 @@ struct ResultView: View {
 
             VStack(spacing: 12) {
                 if canRestart {
-                    Button {
-                        if let onRestart {
-                            onRestart()
-                        } else {
-                            game.requestRestart()
-                        }
-                    } label: {
+                    Button(action: restart) {
                         Text(restartLabel)
                             .font(Theme.headline)
                             .frame(maxWidth: .infinity)
@@ -103,6 +119,32 @@ struct ResultView: View {
         .background(Theme.bg)
         .onAppear { OrientationLock.lockPortrait() }
         .rankingSheet(service: ranking, isPresented: $showRanking)
+        .sheet(isPresented: $showCredits, onDismiss: {
+            guard openStoreAfterCredits else { return }
+            openStoreAfterCredits = false
+            showStore = true
+        }) {
+            SoloCreditsView(
+                credits: credits,
+                ads: ads,
+                onStart: {
+                    showCredits = false
+                    game.requestRestart()
+                },
+                onOpenStore: {
+                    openStoreAfterCredits = true
+                    showCredits = false
+                },
+                onClose: { showCredits = false }
+            )
+            .presentationBackground(Theme.bg)
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showStore) {
+            StoreView(store: Store.shared) { showStore = false }
+                .presentationBackground(Theme.bg)
+                .presentationDragIndicator(.visible)
+        }
     }
 
     private var summaryHeader: some View {

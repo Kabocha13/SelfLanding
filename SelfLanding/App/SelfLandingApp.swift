@@ -15,6 +15,9 @@ struct SelfLandingApp: App {
                     // otherwise it just parks the sign-in sheet until they open
                     // the ranking.
                     GameCenterService.shared.start()
+                    // Gathers consent, starts the SDK, then warms one ad so the
+                    // solo credits sheet never opens onto a spinner.
+                    RewardedAdManager.shared.start()
                 }
         }
     }
