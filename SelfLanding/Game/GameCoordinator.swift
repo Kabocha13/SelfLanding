@@ -76,12 +76,17 @@ final class GameCoordinator: ObservableObject {
     @Published private(set) var isAirborne = true
     /// Live storm nudge offsets for solo nav map.
     @Published private(set) var stormOffsets: [SIMD2<Double>] = []
-    /// Solo: live score preview (0…10000), updated each tick.
+    /// Solo: live score preview (0 and up, no cap), updated each tick.
     @Published private(set) var liveSoloScore = 0
+    /// Solo: what the finished flight did to the season ranking. Nil until the
+    /// flight is over, and for tutorials and co-op, which are never ranked.
+    @Published private(set) var rankingSubmission: GameCenterService.Submission?
     /// Solo cabin: seatbelt fastened (着).
     @Published private(set) var seatbeltFastened = true
     /// Solo: “まもなく着陸” call is still within the 60s bonus window.
     @Published private(set) var landingAnnouncePending = false
+    /// Solo: “まもなく着陸” PA uses left (max 1).
+    @Published private(set) var landingAnnounceRemaining = 1
     /// Solo: meal PA uses left (max 3).
     @Published private(set) var mealAnnounceRemaining = 3
     /// Solo: meal PA is in its 3s judgment window.
@@ -90,6 +95,11 @@ final class GameCoordinator: ObservableObject {
     @Published private(set) var greetingAnnounceRemaining = 1
     /// Solo: cabin greeting is in its 10s no-input window.
     @Published private(set) var greetingPending = false
+    /// Solo: a passenger call light is lit and waiting to be answered.
+    @Published private(set) var cabinCallActive = false
+    /// Solo: calls answered / calls raised so far (drives the response-rate score).
+    @Published private(set) var cabinCallsAnswered = 0
+    @Published private(set) var cabinCallsTotal = 0
     /// Tutorial: index into SoloTutorial.steps.
     @Published private(set) var tutorialIndex = 0
     private var tutorialStartThrottle = ManualFlightControls().throttle
@@ -117,7 +127,8 @@ final class GameCoordinator: ObservableObject {
     private var contactTimeoutTask: Task<Void, Never>?
 
     private var instructionsTotal = 0
-    private var wilcoCount = 0
+    /// Directives the pilot has flown and acknowledged (read by the co-op tutorial).
+    private(set) var wilcoCount = 0
     private var unableCount = 0
     private var compliedCount = 0
     @Published private(set) var flightLog: [FlightLogEntry] = []
@@ -142,11 +153,18 @@ final class GameCoordinator: ObservableObject {
     /// Solo cabin-announce score accumulator.
     private var announcePts = 0.0
     private var landingAnnounceAt: Double?
+    private var landingAnnounceUsesLeft = 1
     private var mealAnnounceUsesLeft = 3
     private var mealJudgmentEndsAt: Double?
     private var mealJudgmentHadShake = false
     private var greetingAnnounceUsesLeft = 1
     private var greetingEndsAt: Double?
+    /// Sim time the next call light comes on; scheduled 1–5s after the previous one clears.
+    private var nextCabinCallAt: Double?
+    /// Sim time the lit call light gives up and counts as ignored.
+    private var cabinCallExpiresAt: Double?
+    private let cabinCallGraceSec = 5.0
+    private let cabinCallIntervalRange = 1.0...5.0
     /// When true, the sim tick yields so modal UI stays responsive.
     private var isPausedForUI = false
 
@@ -225,6 +243,9 @@ final class GameCoordinator: ObservableObject {
         guard isPausedForUI != paused else { return }
         isPausedForUI = paused
         if paused {
+            // A paused flight stops sending snapshots — that must not be
+            // reported as the aircraft dropping off the radar.
+            contactTimeoutTask?.cancel()
             FlightAmbientSound.pause()
         } else {
             lastTickDate = Date()
@@ -234,32 +255,53 @@ final class GameCoordinator: ObservableObject {
 
     /// Abort the current flight without changing cockpit layout.
     func retire() {
+        abortFlight(
+            reason: .retired,
+            title: "リタイア",
+            detail: "フライトを中断した",
+            broadcast: true
+        )
+    }
+
+    /// Peer dropped mid-flight. Ends locally so the player still reaches the
+    /// result screen instead of being dumped back to the lobby empty-handed.
+    func finishDisconnected() {
+        abortFlight(
+            reason: .disconnected,
+            title: "接続切断",
+            detail: "相手との接続が切れた",
+            broadcast: false
+        )
+    }
+
+    private func abortFlight(
+        reason: CrashReason,
+        title: String,
+        detail: String,
+        broadcast: Bool
+    ) {
         guard phase == .playing else { return }
         isPausedForUI = false
-        let outcome = GameOutcome.crashed(.retired)
+        let outcome = GameOutcome.crashed(reason)
         let stats: GameStats
         if let sim = simulator {
             let t = sim.state.simTime
-            appendLog(
-                time: t,
-                title: "リタイア",
-                detail: "フライトを中断した",
-                tone: .bad,
-                position: sim.state.position
-            )
+            appendLog(time: t, title: title, detail: detail, tone: .bad, position: sim.state.position)
             finalizeLandingAnnounceBonus(outcome: outcome, flightTime: t)
             stats = makeStats(from: sim, flightTime: t)
         } else {
             appendLog(
                 time: latestSnapshot?.simTime ?? 0,
-                title: "リタイア",
-                detail: "フライトを中断した",
+                title: title,
+                detail: detail,
                 tone: .bad,
                 position: latestSnapshot?.position
             )
             stats = makeRetireStatsForATC()
         }
-        transport.send(.gameOver(outcome: outcome, stats: stats), reliable: true)
+        if broadcast {
+            transport.send(.gameOver(outcome: outcome, stats: stats), reliable: true)
+        }
         finishLocally(outcome: outcome, stats: stats)
     }
 
@@ -651,6 +693,7 @@ final class GameCoordinator: ObservableObject {
             birdStrikeCount: sim.birdStrikeCount,
             peakDamagePct: sim.peakDamagePct,
             roughAirSec: sim.roughAirSec,
+            harshBankSec: sim.harshBankSec,
             windShearEventCount: sim.windShearEventCount,
             timeline: flightLog,
             trackPath: trackPath,
@@ -661,7 +704,12 @@ final class GameCoordinator: ObservableObject {
                 MapHazard(id: index, position: storm.center(at: midTime), radiusM: storm.radiusM)
             },
             stormOffsetSamples: finalizedStormSamples(sim: sim),
-            announcePts: announcePts
+            announcePts: announcePts,
+            routeDistanceM: Geo.distance(mission.startPosition, mission.runway.threshold),
+            startFuelPct: mission.startFuelPct,
+            fuelEnduranceSec: mission.fuelEnduranceSec,
+            cabinCallsAnswered: cabinCallsAnswered,
+            cabinCallsTotal: cabinCallsTotal
         )
     }
 
@@ -703,6 +751,50 @@ final class GameCoordinator: ObservableObject {
         )
         transport.send(.fuelReport(percent: percent))
         lastPilotActivitySimTime = pilotState?.simTime ?? lastPilotActivitySimTime
+    }
+
+    /// Solo cabin: answer the lit call light. Pressing with no call lit still counts
+    /// as a raised call that went unanswered, so mashing the button lowers the rate.
+    func answerCabinCall() {
+        guard isSolo, phase == .playing, let t = pilotState?.simTime else { return }
+        if cabinCallActive {
+            cabinCallsAnswered += 1
+            cabinCallActive = false
+            cabinCallExpiresAt = nil
+            CabinAnnounceSound.playChime()
+        } else {
+            cabinCallsTotal += 1
+        }
+        scheduleNextCabinCall(after: t)
+        if let sim = simulator { refreshLiveSoloScore(from: sim) }
+    }
+
+    private func scheduleNextCabinCall(after t: Double) {
+        nextCabinCallAt = t + Double.random(in: cabinCallIntervalRange)
+    }
+
+    private func updateCabinCalls(sim: FlightSimulator) {
+        let t = sim.state.simTime
+        if cabinCallActive {
+            if let expires = cabinCallExpiresAt, t >= expires {
+                // Ignored — already counted in cabinCallsTotal when it lit up.
+                cabinCallActive = false
+                cabinCallExpiresAt = nil
+                scheduleNextCabinCall(after: t)
+            }
+            return
+        }
+        guard let due = nextCabinCallAt else {
+            scheduleNextCabinCall(after: t)
+            return
+        }
+        if t >= due {
+            cabinCallActive = true
+            cabinCallsTotal += 1
+            cabinCallExpiresAt = t + cabinCallGraceSec
+            nextCabinCallAt = nil
+            CabinAnnounceSound.playChime()
+        }
     }
 
     /// Solo cabin PA: meal service (max 3). Score resolves after a 3s calm/shake check.
@@ -753,7 +845,10 @@ final class GameCoordinator: ObservableObject {
     /// Solo cabin PA: prepare for landing (+900 within 60s, −900 if the window expires).
     func announceLandingSoon() {
         guard isSolo, phase == .playing, let t = pilotState?.simTime else { return }
+        guard landingAnnounceUsesLeft > 0 else { return }
         CabinAnnounceSound.playChime()
+        landingAnnounceUsesLeft -= 1
+        landingAnnounceRemaining = landingAnnounceUsesLeft
         landingAnnounceAt = t
         landingAnnouncePending = true
         appendLog(time: t, title: "まもなく着陸", detail: "1分以内の着陸で +900／超過で −900", tone: .neutral, position: pilotState?.position)
@@ -839,6 +934,8 @@ final class GameCoordinator: ObservableObject {
         shaking: Bool,
         pilotInputChanged: Bool
     ) {
+        updateCabinCalls(sim: sim)
+
         if seatbeltFastened {
             // Calm: −1/s. Shaking: no seatbelt wear penalty.
             if !shaking {
@@ -957,8 +1054,14 @@ final class GameCoordinator: ObservableObject {
             birdStrikeCount: sim.birdStrikeCount,
             peakDamagePct: sim.peakDamagePct,
             roughAirSec: sim.roughAirSec,
+            harshBankSec: sim.harshBankSec,
             windShearEventCount: sim.windShearEventCount,
-            announcePts: announcePts
+            announcePts: announcePts,
+            routeDistanceM: Geo.distance(mission.startPosition, mission.runway.threshold),
+            startFuelPct: mission.startFuelPct,
+            fuelEnduranceSec: mission.fuelEnduranceSec,
+            cabinCallsAnswered: cabinCallsAnswered,
+            cabinCallsTotal: cabinCallsTotal
         )
         liveSoloScore = stats.soloScore(outcome: .landed)
     }
@@ -1121,14 +1224,22 @@ final class GameCoordinator: ObservableObject {
         lastStormSampleSimTime = -1
         announcePts = 0
         landingAnnounceAt = nil
+        landingAnnounceUsesLeft = 1
         mealAnnounceUsesLeft = 3
         mealJudgmentEndsAt = nil
         mealJudgmentHadShake = false
         greetingAnnounceUsesLeft = 1
         greetingEndsAt = nil
+        nextCabinCallAt = nil
+        cabinCallExpiresAt = nil
+        cabinCallActive = false
+        cabinCallsAnswered = 0
+        cabinCallsTotal = 0
         liveSoloScore = 0
+        rankingSubmission = nil
         seatbeltFastened = true
         landingAnnouncePending = false
+        landingAnnounceRemaining = 1
         mealAnnounceRemaining = 3
         mealJudgmentPending = false
         greetingAnnounceRemaining = 1
@@ -1143,8 +1254,16 @@ final class GameCoordinator: ObservableObject {
     }
 
     private func finishLocally(outcome: GameOutcome, stats: GameStats) {
-        if isSolo, !isTutorial, outcome.isWin {
-            SoloProgress.markCleared(stats.difficulty)
+        if isSolo, !isTutorial {
+            if outcome.isWin {
+                SoloProgress.markCleared(stats.difficulty)
+            }
+            // A crash still ranks — it already keeps only 60% of the score, and
+            // dropping it entirely would make retiring a free reroll.
+            rankingSubmission = GameCenterService.shared.submit(
+                score: stats.soloScore(outcome: outcome),
+                difficulty: stats.difficulty
+            )
         }
         tickTimer?.invalidate()
         tickTimer = nil
@@ -1325,6 +1444,9 @@ final class GameCoordinator: ObservableObject {
 
     private func scheduleContactTimeout() {
         contactTimeoutTask?.cancel()
+        // Snapshots already in flight when the game paused must not restart the
+        // watchdog the pause just cancelled.
+        guard !isPausedForUI else { return }
         contactTimeoutTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 900_000_000)
             guard !Task.isCancelled, let self, self.phase == .playing else { return }

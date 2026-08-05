@@ -4,14 +4,18 @@ enum AppRoute: Equatable {
     case home
     case multiplayer(Role)
     case solo(ScenarioID, Difficulty)
+    /// Single-device co-op practice covering both roles.
+    case coopTutorial
 }
 
 struct RootView: View {
     @State private var route: AppRoute = .home
-    @AppStorage("difficulty") private var difficultyRaw = Difficulty.normal.rawValue
+    // Free tier starts on the level everyone owns.
+    @AppStorage("difficulty") private var difficultyRaw = Difficulty.easy.rawValue
 
     private var selectedDifficulty: Difficulty {
-        Difficulty(rawValue: difficultyRaw) ?? .normal
+        let stored = Difficulty(rawValue: difficultyRaw) ?? .easy
+        return Store.shared.allowed(stored, solo: false)
     }
 
     var body: some View {
@@ -22,11 +26,14 @@ struct RootView: View {
                 HomeView(
                     onSelectRole: { role in route = .multiplayer(role) },
                     onSelectSolo: { scenario, level in route = .solo(scenario, level) },
+                    onSelectCoopTutorial: { route = .coopTutorial },
                     difficulty: Binding(
                         get: { selectedDifficulty },
                         set: { difficultyRaw = $0.rawValue }
                     )
                 )
+            case .coopTutorial:
+                CoopTutorialHostView { route = .home }
             case .multiplayer(let role):
                 MultiplayerHostView(role: role, difficulty: selectedDifficulty) {
                     route = .home
@@ -154,7 +161,14 @@ struct GameShellView: View {
                 }
             case .result:
                 if let outcome = game.outcome, let stats = game.finalStats {
-                    ResultView(game: game, outcome: outcome, stats: stats, onExit: onExit)
+                    // No peer left to agree on a restart.
+                    ResultView(
+                        game: game,
+                        outcome: outcome,
+                        stats: stats,
+                        onExit: onExit,
+                        canRestart: !connectionLost
+                    )
                 }
             }
 
@@ -190,7 +204,9 @@ struct GameShellView: View {
                 retireConfirmOverlay
             }
 
-            if connectionLost {
+            // Once the flight has been closed out the result screen owns the
+            // screen — the banner would only be covering it.
+            if connectionLost, game.phase != .result {
                 Color.black.opacity(0.72).ignoresSafeArea()
                 VStack(spacing: 16) {
                     Image(systemName: "antenna.radiowaves.left.and.right.slash")
@@ -198,9 +214,15 @@ struct GameShellView: View {
                         .foregroundStyle(Theme.alertRed)
                     Text("接続が切れました")
                         .font(Theme.title3)
-                    Button("ロビーへ戻る", action: onExit)
-                        .buttonStyle(.borderedProminent)
-                        .tint(Theme.accent)
+                    Button(game.phase == .playing ? "結果を見る" : "ロビーへ戻る") {
+                        if game.phase == .playing {
+                            game.finishDisconnected()
+                        } else {
+                            onExit()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.accent)
                 }
                 .foregroundStyle(.white)
             }

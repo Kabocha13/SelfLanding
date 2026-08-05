@@ -423,11 +423,21 @@ struct SoloAnnounceRail: View {
             }
 
             announceIconButton(
+                systemName: game.cabinCallActive ? "bell.fill" : "bell",
+                title: cabinCallTitle,
+                active: game.cabinCallActive,
+                tint: Theme.amber,
+                disabled: false
+            ) {
+                game.answerCabinCall()
+            }
+
+            announceIconButton(
                 systemName: "airplane.arrival",
-                title: "まもなく着陸",
+                title: landingSoonTitle,
                 active: game.landingAnnouncePending,
                 tint: Theme.cyan,
-                disabled: false
+                disabled: game.landingAnnounceRemaining <= 0
             ) {
                 game.announceLandingSoon()
             }
@@ -445,6 +455,20 @@ struct SoloAnnounceRail: View {
             return "判定中"
         }
         return "機内食×\(game.mealAnnounceRemaining)"
+    }
+
+    private var cabinCallTitle: String {
+        if game.cabinCallActive {
+            return "呼び出し中"
+        }
+        return "客室コール \(game.cabinCallsAnswered)/\(game.cabinCallsTotal)"
+    }
+
+    private var landingSoonTitle: String {
+        if game.landingAnnouncePending {
+            return "予告中"
+        }
+        return "まもなく着陸"
     }
 
     private var greetingTitle: String {

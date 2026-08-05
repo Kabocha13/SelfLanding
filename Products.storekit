@@ -1,0 +1,67 @@
+{
+  "identifier" : "SELFLANDING-STOREKIT",
+  "nonRenewingSubscriptions" : [
+
+  ],
+  "products" : [
+    {
+      "displayPrice" : "300",
+      "familyShareable" : false,
+      "internalID" : "SL-PAIRPACK",
+      "localizations" : [
+        {
+          "description" : "ペアモードの ふつう・むずかしい を解放します。",
+          "displayName" : "ペアモード拡張",
+          "locale" : "ja_JP"
+        }
+      ],
+      "productID" : "com.shimoda.SelfLanding.pairpack",
+      "referenceName" : "Pair Pack",
+      "type" : "NonConsumable"
+    },
+    {
+      "displayPrice" : "350",
+      "familyShareable" : false,
+      "internalID" : "SL-SOLOPACK",
+      "localizations" : [
+        {
+          "description" : "ソロモードの ふつう・むずかしい・鬼 を解放します。",
+          "displayName" : "ソロモード拡張",
+          "locale" : "ja_JP"
+        }
+      ],
+      "productID" : "com.shimoda.SelfLanding.solopack",
+      "referenceName" : "Solo Pack",
+      "type" : "NonConsumable"
+    },
+    {
+      "displayPrice" : "500",
+      "familyShareable" : false,
+      "internalID" : "SL-FULLPACK",
+      "localizations" : [
+        {
+          "description" : "ペアモードとソロモードの全難易度をまとめて解放します。",
+          "displayName" : "フルアンロック",
+          "locale" : "ja_JP"
+        }
+      ],
+      "productID" : "com.shimoda.SelfLanding.fullpack",
+      "referenceName" : "Full Pack",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : {
+    "_locale" : "ja_JP",
+    "_storefront" : "JPN",
+    "_storeKitErrors" : [
+
+    ]
+  },
+  "subscriptionGroups" : [
+
+  ],
+  "version" : {
+    "major" : 3,
+    "minor" : 0
+  }
+}

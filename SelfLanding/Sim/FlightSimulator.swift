@@ -71,6 +71,12 @@ final class FlightSimulator {
     private(set) var peakDamagePct: Double = 0
     /// Seconds spent in storm / turbulence / wind shear (ride comfort).
     private(set) var roughAirSec: Double = 0
+    /// Weighted seconds of steep banking (ride comfort). 1.0 per second at full
+    /// deflection, tapering to 0 at `comfortBankDeg`. Bank comes only from pilot
+    /// roll input, so weather never inflates this.
+    private(set) var harshBankSec: Double = 0
+    /// Bank angle passengers stop noticing below.
+    private let comfortBankDeg = 18.0
     private(set) var windShearEventCount = 0
     private(set) var stormOffsets: [SIMD2<Double>]
     private var stormOffsetTargets: [SIMD2<Double>]
@@ -90,6 +96,8 @@ final class FlightSimulator {
 
     private let maxTurnRateDegSec = 3.0
     private let maxVerticalSpeedFpm = 3600.0
+    /// Altitude a practice flight is caught at instead of hitting the ground.
+    private let practiceFloorFt = 200.0
     private let speedAccelKtSec = 3.0
     private let groundAccelKtSec = 9.0
     private let rotateSpeedKt = 125.0
@@ -219,6 +227,14 @@ final class FlightSimulator {
         let maxBank = 30 * (1 - 0.28 * feel)
         let targetBank = clamp(controls.roll, -1, 1) * maxBank
         state.bankDeg += (targetBank - state.bankDeg) * min(1, dt * bankLag)
+
+        // Ride comfort: charge for bank held past the comfortable range.
+        if !onGround, maxBank > comfortBankDeg {
+            let excess = abs(state.bankDeg) - comfortBankDeg
+            if excess > 0 {
+                harshBankSec += dt * min(1, excess / (maxBank - comfortBankDeg))
+            }
+        }
 
         let turnAuthority = 1 - 0.32 * feel
         var turnRate = state.bankDeg / 30 * maxTurnRateDegSec * turnAuthority
@@ -423,6 +439,11 @@ final class FlightSimulator {
             }
         }
 
+        if mission.isPractice {
+            // Practice never runs dry, so the fuel warning never fires either.
+            state.fuelPct = max(state.fuelPct, 30)
+        }
+
         if state.fuelPct <= 0 {
             out.outcome = .crashed(.fuel)
         } else if state.fuelPct < 25 {
@@ -449,6 +470,21 @@ final class FlightSimulator {
                 }
             } else if state.altitudeFt <= 0, hasLiftedOff {
                 out.outcome = .crashed(.ground)
+            }
+        }
+
+        if mission.isPractice {
+            // A tutorial must never end on a mistake: level off just above the
+            // ground and drop any crash the checks above produced. Landing
+            // still needs every criterion met, so nothing is handed to the
+            // player — they just get to keep trying.
+            if state.altitudeFt < practiceFloorFt, hasLiftedOff {
+                state.altitudeFt = practiceFloorFt
+                state.verticalSpeedFpm = max(state.verticalSpeedFpm, 0)
+                out.warnings.insert(.terrain)
+            }
+            if case .crashed = out.outcome {
+                out.outcome = nil
             }
         }
 

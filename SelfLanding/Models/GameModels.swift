@@ -52,6 +52,36 @@ enum Difficulty: String, Codable, CaseIterable, Equatable {
         case .oni: return "雷雲9・他機18。燃料は20分ぶんしかない"
         }
     }
+
+    /// Solo score multiplier. One ranking holds every level, so the ladder has to
+    /// pay for itself: the raw categories only ever get *harder* to max out as
+    /// hazards multiply, so without this かんたん would own the top of the board.
+    ///
+    /// A tier costs a strong pilot roughly 5–10% of the raw total (rougher air,
+    /// more traffic to dodge, less fuel to spare), so +20% a tier keeps the
+    /// harder level strictly the better bet at every skill level. Tune with
+    /// playtesting — and only ever at the end of a season, see `SoloScoreRules`.
+    var scoreMultiplier: Double {
+        switch self {
+        case .easy: return 1.00
+        case .normal: return 1.20
+        case .hard: return 1.45
+        case .oni: return 1.75
+        }
+    }
+}
+
+/// Versioning for the solo score formula, so a ranking season can say which
+/// rules it was played under.
+enum SoloScoreRules {
+    /// Bump this in the same commit as any change to `GameStats.soloScore`, the
+    /// category weights, or `Difficulty.scoreMultiplier`.
+    ///
+    /// Seasons exist to make that safe: released in the final days of a month,
+    /// a bump only ever lands on a ranking that is about to be replaced. Ship
+    /// one mid-season and the board holds scores from two different games —
+    /// `GameCenterService` will flag it rather than quietly mixing them.
+    static let version = 1
 }
 
 struct WarningFlags: OptionSet, Codable, Equatable {
@@ -162,6 +192,7 @@ enum CrashReason: String, Codable {
     case gearUp
     case flaps
     case retired
+    case disconnected
 
     var title: String {
         switch self {
@@ -173,6 +204,7 @@ enum CrashReason: String, Codable {
         case .gearUp: return "車輪未出"
         case .flaps: return "フラップ未設定"
         case .retired: return "リタイア"
+        case .disconnected: return "接続切断"
         }
     }
 }
@@ -218,6 +250,8 @@ struct GameStats: Codable, Equatable {
     var peakDamagePct: Double = 0
     /// Seconds in storm / turbulence / wind shear.
     var roughAirSec: Double = 0
+    /// Weighted seconds of steep banking from pilot roll input.
+    var harshBankSec: Double = 0
     var windShearEventCount: Int = 0
     var timeline: [FlightLogEntry] = []
     var trackPath: [TrackPoint] = []
@@ -227,6 +261,16 @@ struct GameStats: Codable, Equatable {
     var stormOffsetSamples: [StormOffsetSample] = []
     /// Cabin announcements (meal / seatbelt / landing call) net points.
     var announcePts: Double = 0
+    /// Straight-line distance from the mission start position to the runway threshold.
+    /// Fuel efficiency is scored against this, so a distant airport is no longer a lottery.
+    var routeDistanceM: Double = 0
+    /// Fuel the aircraft started the mission with (%).
+    var startFuelPct: Double = 100
+    /// Seconds to burn 100% fuel at the reference cruise profile.
+    var fuelEnduranceSec: Double = 1_800
+    /// Passenger call lights answered in time / raised in total.
+    var cabinCallsAnswered: Int = 0
+    var cabinCallsTotal: Int = 0
 
     var scenarioID: ScenarioID? {
         scenarioIDRaw.flatMap(ScenarioID.init(rawValue:))
@@ -289,64 +333,96 @@ struct GameStats: Codable, Equatable {
         ]
     }
 
-    /// Solo score 0…10000 from fuel, near misses, time, comfort, traffic approaches, announcements.
-    func soloScore(outcome: GameOutcome) -> Int {
-        guard isSolo else { return 0 }
+    /// Crash / retire keeps this fraction of the earned score.
+    static let failureScoreMultiplier = 0.60
 
-        let fuelPts = clamp(fuelRemaining / 100, 0, 1) * 2_000
+    /// Reference cruise profile: at 220 kt, level, above 3,000 ft the simulator
+    /// burns exactly the mission's base rate (see FlightSimulator's burn formula).
+    private static let referenceCruiseKt = 220.0
+    private static let referenceGroundspeedScale = 1.08
+    /// A well-flown route costs more than the idealized straight line — ground roll,
+    /// climb, turn radius, weather deviation, approach. Tune this with playtesting.
+    static let referenceBurnOverhead = 2.0
 
-        let nearMissPts = max(0, 2_000 - Double(nearMisses) * 700)
+    /// 0…1. Fuel burned per unit of straight-line distance, against the reference budget.
+    /// 1.0 means the flight came in at or under budget; distance and difficulty cancel out.
+    var fuelEfficiency: Double {
+        guard routeDistanceM > 0, fuelEnduranceSec > 0 else { return 0 }
+        let cruiseMps = GameStats.referenceCruiseKt * Geo.ktToMps * GameStats.referenceGroundspeedScale
+        let idealSec = routeDistanceM / cruiseMps
+        let budgetPct = idealSec * (100 / fuelEnduranceSec) * GameStats.referenceBurnOverhead
+        let usedPct = startFuelPct - fuelRemaining
+        guard usedPct > 0 else { return 1 }
+        return clamp(budgetPct / usedPct, 0, 1)
+    }
 
-        // Full at t=0, then fades out (0 by ~16 min).
-        let timePts = max(0, 2_000 * (1 - flightTime / 960))
-
-        let discomfort = clamp(
-            peakDamagePct / 100 * 0.4
-                + min(1, Double(birdStrikeCount) * 0.18)
-                + min(1, roughAirSec / 90) * 0.25
-                + min(1, Double(windShearEventCount) * 0.12) * 0.17,
+    /// 0…1. How rough the ride was for the cabin. 0 is a perfectly smooth flight.
+    /// Each term is normalized to 0…1 and the weights sum to exactly 1, so no single
+    /// factor can saturate the total on its own and every term keeps its designed share.
+    var discomfort: Double {
+        let damage = clamp(peakDamagePct / 100, 0, 1)
+        let birds = min(1, Double(birdStrikeCount) * 0.18)
+        let roughAir = min(1, roughAirSec / 90)
+        let shear = min(1, Double(windShearEventCount) * 0.12)
+        let bank = min(1, harshBankSec / 45)
+        return clamp(
+            damage * 0.30
+                + birds * 0.15
+                + roughAir * 0.25
+                + shear * 0.10
+                + bank * 0.20,
             0,
             1
         )
-        let comfortPts = (1 - discomfort) * 2_000
+    }
 
-        let approachPts = max(0, 2_000 - Double(trafficApproaches) * 350)
+    /// Full marks for answering every call light, 0 at a 50% response rate,
+    /// full penalty if they are all ignored. Scored as a *rate* rather than a
+    /// per-call bounty on purpose: calls arrive every 1–5s, so paying per call
+    /// would make simply staying airborne longer the best way to farm points.
+    static let cabinCallSwing = 400.0
 
-        var total = fuelPts + nearMissPts + timePts + comfortPts + approachPts + announcePts
-        if !outcome.isWin {
-            total *= 0.35
-        }
-        return Int(clamp(total, 0, 10_000).rounded())
+    var cabinCallPoints: Double {
+        guard cabinCallsTotal > 0 else { return 0 }
+        let rate = Double(cabinCallsAnswered) / Double(cabinCallsTotal)
+        return (rate - 0.5) * 2 * GameStats.cabinCallSwing
+    }
+
+    /// Solo score (no upper cap) from fuel efficiency, near misses, comfort,
+    /// traffic approaches. The four base categories cap at 2,500 each;
+    /// announcements and cabin calls ride on top, and the level multiplier
+    /// scales the lot.
+    ///
+    /// Defined as the sum of the breakdown rows rather than alongside them, so
+    /// the itemisation on the result screen can never disagree with the total
+    /// printed above it.
+    func soloScore(outcome: GameOutcome) -> Int {
+        guard isSolo else { return 0 }
+        return max(0, soloScoreBreakdown(outcome: outcome).reduce(0) { $0 + $1.points })
     }
 
     func soloScoreBreakdown(outcome: GameOutcome) -> [(label: String, points: Int)] {
         guard isSolo else { return [] }
-        let fuelPts = Int((clamp(fuelRemaining / 100, 0, 1) * 2_000).rounded())
-        let nearMissPts = Int(max(0, 2_000 - Double(nearMisses) * 700).rounded())
-        let timePts = Int(max(0, 2_000 * (1 - flightTime / 960)).rounded())
-        let discomfort = clamp(
-            peakDamagePct / 100 * 0.4
-                + min(1, Double(birdStrikeCount) * 0.18)
-                + min(1, roughAirSec / 90) * 0.25
-                + min(1, Double(windShearEventCount) * 0.12) * 0.17,
-            0,
-            1
-        )
-        let comfortPts = Int(((1 - discomfort) * 2_000).rounded())
-        let approachPts = Int(max(0, 2_000 - Double(trafficApproaches) * 350).rounded())
-        let announce = Int(announcePts.rounded())
-        let rows: [(String, Int)] = [
-            ("残り燃料", fuelPts),
-            ("ニアミス", nearMissPts),
-            ("飛行時間", timePts),
-            ("乗り心地", comfortPts),
-            ("他機接近", approachPts),
-            ("アナウンス", announce),
+        // Crash / retire discounts the whole flight, the level bonus included.
+        let scale = outcome.isWin ? 1 : GameStats.failureScoreMultiplier
+
+        let base: [(String, Double)] = [
+            ("燃費", fuelEfficiency * 2_500),
+            ("ニアミス", max(0, 2_500 - Double(nearMisses) * 875)),
+            ("乗り心地", (1 - discomfort) * 2_500),
+            ("他機接近", max(0, 2_500 - Double(trafficApproaches) * 437.5)),
+            ("アナウンス", announcePts),
+            ("客室コール", cabinCallPoints),
         ]
-        if outcome.isWin {
-            return rows
-        }
-        return rows.map { ($0.0, Int((Double($0.1) * 0.35).rounded())) }
+
+        var rows = base.map { ($0.0, Int(($0.1 * scale).rounded())) }
+
+        let multiplier = difficulty.scoreMultiplier
+        guard multiplier != 1 else { return rows }
+        let subtotal = base.reduce(0) { $0 + $1.1 }
+        let label = String(format: "%@ 補正 ×%.2f", difficulty.displayName, multiplier)
+        rows.append((label, Int((subtotal * (multiplier - 1) * scale).rounded())))
+        return rows
     }
 }
 

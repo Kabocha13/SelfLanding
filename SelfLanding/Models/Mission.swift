@@ -135,8 +135,22 @@ struct Mission {
     let birdStrikeZones: [BirdStrikeZone]
     /// Seconds to burn 100% fuel at baseline cruise (solo uses longer endurance)
     let fuelEnduranceSec: Double
+    /// Tutorial flight: the sim recovers instead of ending the game, so a
+    /// mistake never costs the player their progress through the steps.
+    let isPractice: Bool
 
     var isSoloScenario: Bool { scenarioID != nil }
+
+    /// Half-extent the ATC scope has to cover. Co-op start points can sit
+    /// farther out than the default range, which left the aircraft off screen
+    /// for the opening minute — the scope zooms out to hold it instead.
+    var radarRangeM: Double {
+        let extents = [
+            abs(startPosition.x), abs(startPosition.y),
+            abs(runway.threshold.x), abs(runway.threshold.y),
+        ]
+        return max(28_000, (extents.max() ?? 0) + 2_000)
+    }
     /// Calm practice flight: hazards are suppressed so the coaching stays readable.
     var isTutorial: Bool { scenarioID == .tutorial }
 
@@ -162,6 +176,7 @@ struct Mission {
         self.startOnGround = false
         self.birdStrikeZones = []
         self.fuelEnduranceSec = 540
+        self.isPractice = false
         self.startSpeedKt = 220
         self.worldRadiusM = 32_000
 
@@ -313,7 +328,8 @@ struct Mission {
         requiresLandingClearance: Bool,
         startOnGround: Bool,
         birdStrikeZones: [BirdStrikeZone],
-        fuelEnduranceSec: Double
+        fuelEnduranceSec: Double,
+        isPractice: Bool = false
     ) {
         self.seed = seed
         self.difficulty = difficulty
@@ -338,6 +354,7 @@ struct Mission {
         self.startOnGround = startOnGround
         self.birdStrikeZones = birdStrikeZones
         self.fuelEnduranceSec = fuelEnduranceSec
+        self.isPractice = isPractice
     }
 
     func trafficStates(at t: Double) -> [TrafficState] {

@@ -4,6 +4,8 @@ import simd
 struct ATCView: View {
     @ObservedObject var game: GameCoordinator
 
+    @Environment(\.coopTutorialTarget) private var coachTarget
+
     var body: some View {
         VStack(spacing: 8) {
             header
@@ -51,11 +53,14 @@ struct ATCView: View {
                     game.radarContactLost ? Theme.magenta.opacity(0.65) : Theme.panelBorder,
                     lineWidth: game.radarContactLost ? 2 : 1
                 ))
+                .tutorialHighlight(coachTarget == .radar)
 
                 statusStrip
+                    .tutorialHighlight(coachTarget == .status)
 
                 InstructionComposer(game: game)
                     .frame(height: 210)
+                    .tutorialHighlight(coachTarget == .composer)
 
                 ATCLogStrip(log: game.atcLog)
                     .frame(height: 96)
@@ -231,8 +236,9 @@ struct RadarView: View {
     let trail: [SIMD2<Double>]
     let landingClearanceSent: Bool
 
-    /// Map half-extent in meters (matches typical useful radar range)
-    private let rangeM: Double = 28_000
+    /// Map half-extent in meters — wide enough to hold the aircraft from the
+    /// first snapshot, so the controller never waits for it to fly on screen.
+    private var rangeM: Double { mission.radarRangeM }
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 15.0)) { timeline in
@@ -398,6 +404,8 @@ struct InstructionComposer: View {
     @State private var altitude = 6000
     @State private var speed = 220
 
+    @Environment(\.coopTutorialTarget) private var coachTarget
+
     private var canTransmit: Bool {
         game.phase == .playing && !game.radarContactLost
     }
@@ -463,6 +471,7 @@ struct InstructionComposer: View {
                 enabled: landingClearanceEnabled,
                 action: { game.sendInstruction(kind: .clearedToLand, value: 0) }
             )
+            .tutorialHighlight(coachTarget == .clearance)
         }
         .padding(10)
         .panelStyle()

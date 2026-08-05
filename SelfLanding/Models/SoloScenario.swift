@@ -196,7 +196,9 @@ enum SoloScenario {
             traffic: [],
             startPosition: startPos,
             startHeadingDeg: startHeading,
-            startAltitudeFt: 3_800,
+            // Low enough that the descent step is a short hold on the yoke,
+            // not a minute of pushing — it still has to cross 1,200 ft.
+            startAltitudeFt: 2_200,
             startSpeedKt: 220,
             worldRadiusM: 30_000,
             startFuelPct: 100,
@@ -209,7 +211,8 @@ enum SoloScenario {
             requiresLandingClearance: false,
             startOnGround: false,
             birdStrikeZones: [],
-            fuelEnduranceSec: 5_400
+            fuelEnduranceSec: 5_400,
+            isPractice: true
         )
     }
 

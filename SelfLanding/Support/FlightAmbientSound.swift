@@ -16,8 +16,12 @@ enum FlightAmbientSound {
     private static let fadeTailSeconds: TimeInterval = 3.2
     private static let loopStartSeconds: TimeInterval = 0.35
     private static let crossfadeSeconds: TimeInterval = 0.85
-    private static let baseVolume: Float = 0.44
-    private static let throttleVolumeBoost: Float = 0.20
+    /// Idle floor — the engines are never silent.
+    private static let baseVolume: Float = 0.16
+    private static let throttleVolumeBoost: Float = 0.74
+    /// >1 leans the ramp toward the top of the range, so the cruise setting
+    /// still sits near the old level while the extremes pull far apart.
+    private static let throttleVolumeCurve: Float = 1.7
 
     static func start() {
         stop()
@@ -90,7 +94,8 @@ enum FlightAmbientSound {
     }
 
     private static func targetVolume() -> Float {
-        baseVolume + Float(throttle) * throttleVolumeBoost
+        let t = Float(clamp(throttle, 0, 1))
+        return baseVolume + throttleVolumeBoost * pow(t, throttleVolumeCurve)
     }
 
     private static func startLoopWatch() {

@@ -2,6 +2,11 @@ import SwiftUI
 
 struct PilotView: View {
     @ObservedObject var game: GameCoordinator
+    /// The co-op tutorial shows both roles on one device, so it pins the
+    /// orientation itself instead of letting the cockpit free it up.
+    var managesOrientation = true
+
+    @Environment(\.coopTutorialTarget) private var coachTarget
 
     var body: some View {
         GeometryReader { geo in
@@ -36,6 +41,7 @@ struct PilotView: View {
         // Solo fills the landscape canvas, but the cockpit itself is size-capped so controls stay usable.
         .ignoresSafeArea(edges: game.isSolo ? .all : [])
         .onAppear {
+            guard managesOrientation else { return }
             if game.isSolo {
                 OrientationLock.lockLandscape()
             } else {
@@ -43,6 +49,7 @@ struct PilotView: View {
             }
         }
         .onDisappear {
+            guard managesOrientation else { return }
             if !game.isSolo {
                 OrientationLock.lockPortrait()
             }
@@ -416,15 +423,18 @@ struct PilotView: View {
                     )
                     .frame(width: sideWidth)
                     .frame(maxHeight: .infinity)
+                    .tutorialHighlight(coachTarget == .throttle)
 
                     CockpitYoke(controls: $game.flightControls)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .tutorialHighlight(coachTarget == .yoke)
 
                     CockpitSystemsSidebar(
                         systems: $game.aircraftSystems,
                         clearedToLand: game.clearedToLand
                     )
                     .frame(width: sideWidth)
+                    .tutorialHighlight(coachTarget == .systems)
                 }
                 .frame(maxHeight: .infinity)
 
@@ -439,9 +449,11 @@ struct PilotView: View {
                     )
                     .frame(width: sideWidth)
                     .frame(maxHeight: .infinity)
+                    .tutorialHighlight(coachTarget == .fuel)
 
                     CockpitInfoPanel(game: game)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .tutorialHighlight(coachTarget == .datalink)
                 }
                 .frame(maxHeight: .infinity)
             }

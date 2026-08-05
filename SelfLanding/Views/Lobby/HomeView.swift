@@ -3,16 +3,29 @@ import SwiftUI
 struct HomeView: View {
     let onSelectRole: (Role) -> Void
     let onSelectSolo: (ScenarioID, Difficulty) -> Void
+    let onSelectCoopTutorial: () -> Void
     @Binding var difficulty: Difficulty
     @State private var selectedRole: Role = .pilot
     @State private var guideMode: HowToPlayMode?
-    @AppStorage("soloDifficulty") private var soloDifficultyRaw = Difficulty.normal.rawValue
+    @AppStorage("soloDifficulty") private var soloDifficultyRaw = Difficulty.easy.rawValue
     @AppStorage(SoloProgress.clearedKey) private var soloClearedRaw = ""
     @Namespace private var difficultyNS
+    @Namespace private var roleNS
+    @ObservedObject private var store = Store.shared
+    @State private var showStore = false
+    @ObservedObject private var ranking = GameCenterService.shared
+    @State private var showRanking = false
+    @State private var signInUnavailable = false
 
     private var soloDifficulty: Difficulty {
-        Difficulty(rawValue: soloDifficultyRaw) ?? .normal
+        let stored = Difficulty(rawValue: soloDifficultyRaw) ?? .easy
+        // Never start a level that is not on show, or not paid for.
+        let progressed = SoloProgress.isUnlocked(stored, cleared: soloCleared) ? stored : .easy
+        return store.allowed(progressed, solo: true)
     }
+
+    /// The co-op binding is shared with the lobby, so clamp on read as well.
+    private var coopDifficulty: Difficulty { store.allowed(difficulty, solo: false) }
 
     private var soloCleared: Set<Difficulty> { SoloProgress.parse(soloClearedRaw) }
 
@@ -24,26 +37,21 @@ struct HomeView: View {
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.45), value: selectedRole)
 
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 0) {
-                    hero
-                        .padding(.top, 28)
-                        .padding(.horizontal, 24)
+            // One screen, never scrolled: every size below is derived from the
+            // height actually available, so a small phone stays complete and a
+            // large one fills out instead of leaving a dead band at the bottom.
+            GeometryReader { geo in
+                let m = HomeMetrics(height: geo.size.height)
 
-                    VStack(spacing: 22) {
-                        roleSelect
-                        primaryCTA
-                        guideSection
-                        difficultyRow
-                        soloSection
-                    }
-                    .padding(.horizontal, 24)
-                    .padding(.top, 28)
-                    .padding(.bottom, 48)
+                VStack(alignment: .leading, spacing: m.cardGap) {
+                    hero(m)
+                    coopCard(m)
+                    soloCard(m)
                 }
+                .padding(.horizontal, m.screenPadding)
+                .padding(.vertical, m.screenPadding)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .scrollDisabled(false)
-            .scrollBounceBehavior(.basedOnSize)
         }
         .foregroundStyle(.white)
         .sheet(item: $guideMode) { mode in
@@ -53,325 +61,447 @@ struct HomeView: View {
             .presentationBackground(Theme.bg)
             .presentationDragIndicator(.visible)
         }
+        .sheet(isPresented: $showStore) {
+            StoreView(store: store) { showStore = false }
+                .presentationBackground(Theme.bg)
+                .presentationDragIndicator(.visible)
+        }
+        .rankingSheet(service: ranking, isPresented: $showRanking)
+        .alert("Game Center にサインインしていません", isPresented: $signInUnavailable) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("「設定」アプリの Game Center からサインインすると、シーズンランキングに参加できます。")
+        }
     }
 
     // MARK: - Hero
 
-    private var hero: some View {
-        Text("SELF LANDING")
-            .font(Theme.display(34))
-            .tracking(2)
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    // MARK: - Role
-
-    private var roleSelect: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            sectionLabel("2人で遊ぶ — 役割を選ぶ")
-
-            HStack(spacing: 12) {
-                roleTile(
-                    role: .pilot,
-                    icon: "airplane",
-                    line: "操縦する",
-                    color: Theme.cyan
-                )
-                roleTile(
-                    role: .atc,
-                    icon: "antenna.radiowaves.left.and.right",
-                    line: "誘導する",
-                    color: Theme.magenta
-                )
-            }
+    private func hero(_ m: HomeMetrics) -> some View {
+        HStack(spacing: 8) {
+            Text("SELF LANDING")
+                .font(Theme.display(m.title))
+                .tracking(2)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            Spacer(minLength: 8)
+            // Rides in the title row rather than inside the solo card: the cards
+            // already fill the screen exactly, and this row has spare width but
+            // the cards have no spare height.
+            rankingButton(m)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, m.cardGap * 0.2)
     }
 
-    private func roleTile(role: Role, icon: String, line: String, color: Color) -> some View {
-        let selected = selectedRole == role
-        return Button {
-            withAnimation(.easeInOut(duration: 0.22)) {
-                selectedRole = role
+    /// Ranking runs in monthly seasons, so the month is the label — it is the
+    /// thing that says what you are still in time for.
+    private func rankingButton(_ m: HomeMetrics) -> some View {
+        Button {
+            if ranking.isAuthenticated {
+                showRanking = true
+            } else {
+                signInUnavailable = !ranking.presentSignIn()
             }
         } label: {
-            VStack(alignment: .leading, spacing: 18) {
-                Image(systemName: icon)
-                    .font(Theme.display(26, weight: .semibold))
-                    .foregroundStyle(selected ? color : .white.opacity(0.45))
-                    .symbolEffect(.bounce, value: selected)
+            HStack(spacing: 5) {
+                Image(systemName: "trophy")
+                    .font(.system(size: m.control, weight: .semibold))
+                Text("\(ranking.season.month)月")
+                    .font(Theme.instrument(m.control, weight: .bold))
+            }
+            .lineLimit(1)
+            .foregroundStyle(Theme.lcdAmber)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+            .background(Capsule(style: .continuous).fill(Theme.lcdAmber.opacity(0.13)))
+            .overlay(Capsule(style: .continuous).stroke(Theme.lcdAmber.opacity(0.45), lineWidth: 1))
+            .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(role.displayName)
-                        .font(Theme.display(18, weight: .bold))
-                    Text(line)
-                        .font(Theme.caption)
-                        .foregroundStyle(selected ? .white.opacity(0.7) : .white.opacity(0.35))
+    // MARK: - Co-op
+
+    private func coopCard(_ m: HomeMetrics) -> some View {
+        card(m) {
+            cardHeader(
+                m,
+                kicker: "iPhone2台で遊ぶ",
+                icon: "iphone.gen3.radiowaves.left.and.right",
+                color: accent,
+                title: "ペアモード"
+            )
+
+            flex(m)
+            controlRow(m, "役割") { roleSegments(m) }
+            flex(m)
+            controlRow(m, "難易度") { difficultyPills(m) }
+            flex(m)
+
+            HStack(spacing: m.buttonGap) {
+                tutorialButton(m, color: accent, action: onSelectCoopTutorial)
+                // Short label on purpose: a long one auto-shrinks and ends up
+                // visibly smaller than "チュートリアル" next to it. The chosen
+                // role is already on show in the selector above.
+                startButton(m, "はじめる", color: accent) {
+                    onSelectRole(selectedRole)
                 }
             }
-            .padding(18)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(selected ? color.opacity(0.14) : Color.white.opacity(0.04))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(selected ? color.opacity(0.85) : Color.white.opacity(0.08), lineWidth: selected ? 1.5 : 1)
-            )
+
+            guideLink(m)
         }
-        .buttonStyle(.plain)
+        .animation(.easeInOut(duration: 0.22), value: selectedRole)
     }
 
-    // MARK: - CTA
+    private func roleSegments(_ m: HomeMetrics) -> some View {
+        HStack(spacing: 0) {
+            roleSegment(m, .pilot, icon: "airplane", color: Theme.cyan)
+            roleSegment(m, .atc, icon: "antenna.radiowaves.left.and.right", color: Theme.magenta)
+        }
+        .padding(3)
+        .background(Color.white.opacity(0.07))
+        .clipShape(Capsule(style: .continuous))
+    }
 
-    private var primaryCTA: some View {
-        Button {
-            onSelectRole(selectedRole)
+    private func roleSegment(
+        _ m: HomeMetrics,
+        _ role: Role,
+        icon: String,
+        color: Color
+    ) -> some View {
+        let selected = selectedRole == role
+        return Button {
+            withAnimation(.easeInOut(duration: 0.22)) { selectedRole = role }
         } label: {
-            HStack(spacing: 10) {
-                Text("\(selectedRole.displayName)で始める")
-                    .font(Theme.headline)
-                Spacer()
-                Image(systemName: "arrow.right")
-                    .font(Theme.callout.weight(.bold))
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: m.control * 0.95, weight: .semibold))
+                Text(role.displayName)
+                    .font(Theme.instrument(m.control, weight: .bold))
             }
-            .foregroundStyle(.black)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 18)
-            .background(accent)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .shadow(color: accent.opacity(0.35), radius: 18, y: 8)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, m.controlPad)
+            .foregroundStyle(selected ? .black : .white.opacity(0.62))
+            .background {
+                if selected {
+                    Capsule(style: .continuous)
+                        .fill(color)
+                        .matchedGeometryEffect(id: "rolePill", in: roleNS)
+                }
+            }
         }
         .buttonStyle(.plain)
-        .animation(.easeInOut(duration: 0.25), value: selectedRole)
     }
 
     // MARK: - Difficulty
 
-    private var difficultyRow: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            sectionLabel("難易度")
-
-            HStack(spacing: 0) {
-                ForEach(Difficulty.coopCases, id: \.self) { level in
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.22)) {
-                            difficulty = level
-                        }
-                    } label: {
-                        Text(level.displayName)
-                            .font(Theme.caption.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .foregroundStyle(difficulty == level ? .black : .white.opacity(0.55))
-                            .background {
-                                if difficulty == level {
-                                    Capsule(style: .continuous)
-                                        .fill(Theme.accent)
-                                        .matchedGeometryEffect(id: "diffPill", in: difficultyNS)
-                                }
-                            }
+    private func difficultyPills(_ m: HomeMetrics) -> some View {
+        HStack(spacing: 0) {
+            ForEach(Difficulty.coopCases, id: \.self) { level in
+                let locked = !store.isUnlocked(level, solo: false)
+                let selected = coopDifficulty == level && !locked
+                Button {
+                    guard !locked else {
+                        showStore = true
+                        return
                     }
-                    .buttonStyle(.plain)
+                    withAnimation(.easeInOut(duration: 0.22)) { difficulty = level }
+                } label: {
+                    HStack(spacing: 3) {
+                        if locked {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: m.control * 0.68, weight: .bold))
+                        }
+                        Text(level.displayName)
+                            .font(Theme.instrument(m.control, weight: .bold))
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, m.controlPad)
+                    .foregroundStyle(
+                        locked ? .white.opacity(0.34)
+                            : selected ? .black : .white.opacity(0.62)
+                    )
+                    .background {
+                        if selected {
+                            Capsule(style: .continuous)
+                                .fill(Theme.accent)
+                                .matchedGeometryEffect(id: "diffPill", in: difficultyNS)
+                        }
+                    }
                 }
+                .buttonStyle(.plain)
             }
-            .padding(4)
-            .background(Color.white.opacity(0.06))
-            .clipShape(Capsule(style: .continuous))
-
-            Text(difficulty.summary)
-                .font(Theme.caption)
-                .foregroundStyle(.white.opacity(0.4))
         }
+        .padding(3)
+        .background(Color.white.opacity(0.07))
+        .clipShape(Capsule(style: .continuous))
     }
 
     // MARK: - Guide
 
-    private var guideSection: some View {
+    private func guideLink(_ m: HomeMetrics) -> some View {
         Button {
             guideMode = .coop(selectedRole)
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 Image(systemName: "book")
-                    .font(Theme.callout.weight(.semibold))
-                    .foregroundStyle(accent)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(selectedRole == .pilot ? "パイロットの遊び方" : "管制官の遊び方")
-                        .font(Theme.subheadline.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.85))
-                    Text("画面の見方・手順・着陸の条件")
-                        .font(Theme.caption2)
-                        .foregroundStyle(.white.opacity(0.4))
-                }
+                    .font(.system(size: m.control * 0.95, weight: .semibold))
+                    .foregroundStyle(accent.opacity(0.9))
+                Text("遊び方を読む")
+                    .font(Theme.instrument(m.control, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
-                    .font(Theme.caption.weight(.bold))
+                    .font(.system(size: m.control * 0.8, weight: .bold))
                     .foregroundStyle(.white.opacity(0.3))
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color.white.opacity(0.05))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
-            )
+            .padding(.top, m.rowGap * 0.1)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .animation(.easeInOut(duration: 0.2), value: selectedRole)
     }
 
     // MARK: - Solo
 
-    private var soloSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            sectionLabel("1人で遊ぶ")
-
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: "map")
-                        .font(Theme.display(20, weight: .semibold))
-                        .foregroundStyle(Theme.lcdAmber)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("ソロモード")
-                            .font(Theme.display(17, weight: .bold))
-                        Text("管制官なし。地図を見ながら自分で空港を見つけて着陸します。横画面・スコア制。はじめてなら「練習」から。")
-                            .font(Theme.caption)
-                            .foregroundStyle(.white.opacity(0.5))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-
-                soloDifficultyPicker
-
-                HStack(spacing: 10) {
-                    Button {
-                        onSelectSolo(.tutorial, .easy)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "graduationcap")
-                                .font(Theme.caption.weight(.semibold))
-                            Text("遊び方（練習）")
-                                .font(Theme.caption.weight(.semibold))
-                        }
-                        .foregroundStyle(Theme.lcdAmber)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Theme.lcdAmber.opacity(0.12))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(Theme.lcdAmber.opacity(0.45), lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        onSelectSolo(.solo, soloDifficulty)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text("はじめる")
-                                .font(Theme.caption.weight(.bold))
-                            Image(systemName: "arrow.right")
-                                .font(Theme.caption2.weight(.bold))
-                        }
-                        .foregroundStyle(.black)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(Theme.lcdAmber)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(18)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color.white.opacity(0.04))
+    private func soloCard(_ m: HomeMetrics) -> some View {
+        card(m) {
+            cardHeader(
+                m,
+                kicker: "1人で遊ぶ",
+                icon: "map",
+                color: Theme.lcdAmber,
+                title: "ソロモード"
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
-            )
-        }
-    }
 
-    private var soloDifficultyPicker: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                ForEach(Difficulty.soloCases, id: \.self) { level in
-                    soloLevelButton(level)
+            flex(m)
+            controlRow(m, "難易度") { soloDifficultyPills(m) }
+            flex(m)
+
+            HStack(spacing: m.buttonGap) {
+                tutorialButton(m, color: Theme.lcdAmber) { onSelectSolo(.tutorial, .easy) }
+                startButton(m, "はじめる", color: Theme.lcdAmber) {
+                    onSelectSolo(.solo, soloDifficulty)
                 }
             }
 
-            Text(soloLevelNote)
-                .font(Theme.caption2)
-                .foregroundStyle(.white.opacity(0.45))
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private func soloLevelButton(_ level: Difficulty) -> some View {
-        let locked = !SoloProgress.isUnlocked(level, cleared: soloCleared)
+    /// 鬼 stays out of the list until it is earned — it appears as a reward
+    /// rather than sitting there as a locked slot.
+    private var soloLevels: [Difficulty] {
+        Difficulty.soloCases.filter { SoloProgress.isUnlocked($0, cleared: soloCleared) }
+    }
+
+    private func soloDifficultyPills(_ m: HomeMetrics) -> some View {
+        let levels = soloLevels
+        // One size for the whole row: four pills need a smaller face than three.
+        let font = m.control * (levels.count > 3 ? 0.82 : 1.0)
+        return HStack(spacing: 5) {
+            ForEach(levels, id: \.self) { level in
+                soloLevelButton(m, level, font: font)
+            }
+        }
+    }
+
+    private func soloLevelButton(
+        _ m: HomeMetrics,
+        _ level: Difficulty,
+        font: CGFloat
+    ) -> some View {
+        let locked = !store.isUnlocked(level, solo: true)
         let selected = soloDifficulty == level && !locked
         return Button {
-            guard !locked else { return }
+            guard !locked else {
+                showStore = true
+                return
+            }
             withAnimation(.easeInOut(duration: 0.2)) { soloDifficultyRaw = level.rawValue }
         } label: {
             HStack(spacing: 3) {
                 if locked {
                     Image(systemName: "lock.fill")
-                        .font(.system(size: 8, weight: .bold))
+                        .font(.system(size: font * 0.68, weight: .bold))
                 }
                 Text(level.displayName)
-                    .font(Theme.caption2.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.65)
+                    .font(Theme.instrument(font, weight: .bold))
             }
-            .foregroundStyle(
-                locked ? .white.opacity(0.25)
-                    : selected ? .black : .white.opacity(0.6)
-            )
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 9)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .foregroundStyle(
+                    locked ? .white.opacity(0.34)
+                        : selected ? .black : .white.opacity(0.62)
+                )
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, m.controlPad)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(selected ? Theme.lcdAmber : Color.white.opacity(0.07))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(
+                            soloCleared.contains(level) && !selected
+                                ? Theme.lcdGreen.opacity(0.45)
+                                : Color.clear,
+                            lineWidth: 1
+                        )
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Card chrome
+
+    /// Extra room a card takes when the screen is tall, capped so a card with
+    /// fewer controls does not end up mostly empty.
+    private func flex(_ m: HomeMetrics) -> some View {
+        Spacer(minLength: 0)
+            .frame(maxHeight: m.rowGap)
+    }
+
+    private func card<Content: View>(
+        _ m: HomeMetrics,
+        @ViewBuilder _ content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: m.rowGap, content: content)
+            .padding(m.cardPadding)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(selected ? Theme.lcdAmber : Color.white.opacity(0.06))
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(Color.white.opacity(0.05))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(
-                        soloCleared.contains(level) && !selected
-                            ? Theme.lcdGreen.opacity(0.45)
-                            : Color.clear,
-                        lineWidth: 1
-                    )
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(Color.white.opacity(0.09), lineWidth: 1)
+            )
+    }
+
+    private func cardHeader(
+        _ m: HomeMetrics,
+        kicker: String,
+        icon: String,
+        color: Color,
+        title: String
+    ) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: icon)
+                .font(.system(size: m.modeTitle, weight: .semibold))
+                .foregroundStyle(color)
+            Text(title)
+                .font(Theme.display(m.modeTitle, weight: .bold))
+            Spacer(minLength: 6)
+            Text(kicker)
+                .font(Theme.label(m.kicker))
+                .tracking(0.8)
+                .foregroundStyle(.white.opacity(0.4))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+    }
+
+    /// Label on the left, control filling the rest — one row per setting.
+    private func controlRow<Content: View>(
+        _ m: HomeMetrics,
+        _ label: String,
+        @ViewBuilder _ content: () -> Content
+    ) -> some View {
+        HStack(spacing: 10) {
+            Text(label)
+                .font(Theme.label(m.kicker))
+                .tracking(0.8)
+                .foregroundStyle(.white.opacity(0.45))
+                .frame(width: m.labelWidth, alignment: .leading)
+            content()
+        }
+    }
+
+    private func tutorialButton(
+        _ m: HomeMetrics,
+        color: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: "graduationcap")
+                    .font(.system(size: m.button * 0.95, weight: .semibold))
+                Text("チュートリアル")
+                    .font(Theme.instrument(m.button, weight: .bold))
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.65)
+            .foregroundStyle(color)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, m.buttonPad)
+            .background(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(color.opacity(0.13))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .stroke(color.opacity(0.5), lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
-        .disabled(locked)
     }
 
-    private var soloLevelNote: String {
-        let remaining = SoloProgress.remainingForOni(cleared: soloCleared)
-        if !remaining.isEmpty {
-            let names = remaining.map(\.displayName).joined(separator: "・")
-            return "\(soloDifficulty.soloSummary)  ／  鬼は \(names) をクリアすると解放"
+    private func startButton(
+        _ m: HomeMetrics,
+        _ title: String,
+        color: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(Theme.instrument(m.button, weight: .bold))
+                Image(systemName: "arrow.right")
+                    .font(.system(size: m.button * 0.85, weight: .bold))
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .foregroundStyle(.black)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, m.buttonPad)
+            .background(color)
+            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
         }
-        return soloDifficulty.soloSummary
+        .buttonStyle(.plain)
+    }
+}
+
+/// Every size on the home screen, derived from the height it has to fill.
+/// Small phones tighten, large phones open up — the layout itself never changes.
+struct HomeMetrics {
+    private let scale: CGFloat
+
+    init(height: CGFloat) {
+        scale = clamp(height / 640, 0.95, 1.45)
     }
 
-    private func sectionLabel(_ text: String) -> some View {
-        Text(text.uppercased())
-            .font(Theme.label(11))
-            .tracking(1.2)
-            .foregroundStyle(.white.opacity(0.35))
-    }
+    var screenPadding: CGFloat { 22 * scale }
+    var cardGap: CGFloat { 20 * scale }
+    var cardPadding: CGFloat { 18 * scale }
+    var rowGap: CGFloat { 15 * scale }
+
+    var title: CGFloat { 30 * scale }
+    var modeTitle: CGFloat { 19 * scale }
+    var kicker: CGFloat { 10 * scale }
+    var control: CGFloat { 13 * scale }
+    /// Sized so the longest button label ("パイロットで始める") fits without
+    /// shrinking — otherwise it renders smaller than "チュートリアル" beside it.
+    var button: CGFloat { 12.5 * scale }
+
+    var controlPad: CGFloat { 11 * scale }
+    var buttonPad: CGFloat { 14 * scale }
+    var buttonGap: CGFloat { 11 * scale }
+    var labelWidth: CGFloat { 36 * scale }
 }
 
 // MARK: - Radar background

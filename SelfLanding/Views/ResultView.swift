@@ -6,16 +6,30 @@ struct ResultView: View {
     let outcome: GameOutcome
     let stats: GameStats
     let onExit: () -> Void
+    /// Replaces the coordinator's restart handshake — the co-op tutorial rebuilds
+    /// its own session instead of rolling a new random mission.
+    var onRestart: (() -> Void)? = nil
+    /// False once the peer is gone: the restart handshake could never complete.
+    var canRestart = true
 
     @State private var selectedEventID: UUID?
     @State private var showEventMarkers = true
     @State private var playbackTime: Double = 0
     @State private var isPlaying = false
+    @ObservedObject private var ranking = GameCenterService.shared
+    @State private var showRanking = false
+    @State private var signInUnavailable = false
 
     private var stars: Int { stats.stars(outcome: outcome) }
 
     private var mapEvents: [FlightLogEntry] {
         stats.timeline.filter { $0.position != nil }
+    }
+
+    private var restartLabel: String {
+        if onRestart != nil { return "もう一回" }
+        guard game.localRestartRequested else { return "もう一回" }
+        return game.isSolo ? "再ブリーフィングへ…" : "相手の再開待ち…"
     }
 
     var body: some View {
@@ -25,6 +39,9 @@ struct ResultView: View {
                     summaryHeader
                     if game.isSolo {
                         soloScoreSection
+                        if let submission = game.rankingSubmission {
+                            seasonRankingSection(submission)
+                        }
                     } else {
                         starSection
                     }
@@ -44,23 +61,37 @@ struct ResultView: View {
             }
 
             VStack(spacing: 12) {
-                Button {
-                    game.requestRestart()
-                } label: {
-                    Text(game.localRestartRequested
-                          ? (game.isSolo ? "再ブリーフィングへ…" : "相手の再開待ち…")
-                          : "もう一回")
-                        .font(Theme.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding()
-                        .background(Theme.accent)
-                        .foregroundStyle(.black)
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                }
-                .disabled(game.localRestartRequested)
+                if canRestart {
+                    Button {
+                        if let onRestart {
+                            onRestart()
+                        } else {
+                            game.requestRestart()
+                        }
+                    } label: {
+                        Text(restartLabel)
+                            .font(Theme.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                            .background(Theme.accent)
+                            .foregroundStyle(.black)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                    }
+                    .disabled(onRestart == nil && game.localRestartRequested)
 
-                Button("ロビーへ戻る", action: onExit)
-                    .foregroundStyle(.secondary)
+                    Button("ロビーへ戻る", action: onExit)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Button(action: onExit) {
+                        Text("ロビーへ戻る")
+                            .font(Theme.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                            .background(Theme.accent)
+                            .foregroundStyle(.black)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                    }
+                }
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 20)
@@ -71,6 +102,7 @@ struct ResultView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.bg)
         .onAppear { OrientationLock.lockPortrait() }
+        .rankingSheet(service: ranking, isPresented: $showRanking)
     }
 
     private var summaryHeader: some View {
@@ -101,13 +133,87 @@ struct ResultView: View {
                 .font(Theme.instrument(42, weight: .bold))
                 .foregroundStyle(outcome.isWin ? Theme.lcdGreen : Theme.alertRed)
                 .monospacedDigit()
-            Text(" / 10000")
+            Text("POINTS")
                 .font(Theme.instrument(14))
                 .foregroundStyle(.white.opacity(0.35))
         }
         .frame(maxWidth: .infinity)
         .padding()
         .panelStyle()
+    }
+
+    /// Ranking is per calendar month, so this card is deliberately about the
+    /// season and not about all time — a score only ever competes with the
+    /// scores set under the same balance.
+    private func seasonRankingSection(_ submission: GameCenterService.Submission) -> some View {
+        resultCard(title: "\(submission.season.displayName)シーズン") {
+            if submission.isNewRecord {
+                HStack(spacing: 6) {
+                    Image(systemName: "rosette")
+                    Text("シーズン新記録")
+                }
+                .font(Theme.instrument(13, weight: .bold))
+                .foregroundStyle(Theme.lcdAmber)
+            }
+
+            statRow("シーズンベスト", "\(submission.seasonBest)")
+            Divider().overlay(Theme.panelBorder)
+            statRow("順位", rankLabel)
+            Divider().overlay(Theme.panelBorder)
+            statRow("シーズン終了", submission.season.remainingText())
+
+            if ranking.rulesChangedMidSeason {
+                rankingNote("このシーズンの途中でスコア基準が変わりました。順位の比較は次のシーズンから正確になります。")
+            }
+
+            Button(action: openRanking) {
+                HStack(spacing: 8) {
+                    Image(systemName: "trophy")
+                    Text(ranking.isAuthenticated ? "ランキングを見る" : "Game Center にサインイン")
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(Theme.caption.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.3))
+                }
+                .font(Theme.instrument(14, weight: .bold))
+                .foregroundStyle(Theme.cyan)
+                .padding(.top, 2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(ranking.isAuthenticated && ranking.boardMissing)
+
+            if signInUnavailable {
+                rankingNote("「設定」アプリの Game Center からサインインしてください。")
+            }
+        }
+    }
+
+    private func rankingNote(_ text: String) -> some View {
+        Text(text)
+            .font(Theme.caption2)
+            .foregroundStyle(.tertiary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Says what is actually going on rather than showing a blank rank: this game
+    /// is played offline, so "not sent yet" is a normal state, not an error.
+    private var rankLabel: String {
+        guard ranking.isAuthenticated else { return "未参加" }
+        guard !ranking.boardMissing else { return "準備中" }
+        if ranking.hasPendingSubmission { return "送信待ち" }
+        guard let rank = ranking.seasonRank else { return "集計中" }
+        guard let total = ranking.seasonPlayerCount else { return "\(rank) 位" }
+        return "\(rank) 位 / \(total) 人"
+    }
+
+    private func openRanking() {
+        if ranking.isAuthenticated {
+            showRanking = true
+        } else {
+            signInUnavailable = !ranking.presentSignIn()
+        }
     }
 
     private var soloScoreGuideSection: some View {
@@ -405,6 +511,8 @@ struct ResultView: View {
             return "フラップが着陸位置ではありません。機体パネルからフラップを引き出してセットしてください。"
         case .crashed(.retired):
             return "フライトを途中で中断しました。"
+        case .crashed(.disconnected):
+            return "相手との接続が切れたため、そこまでの記録で終了しました。"
         }
     }
 
@@ -517,7 +625,9 @@ struct ResultFlightMap: View {
     @GestureState private var pinchScale: CGFloat = 1
     @GestureState private var dragTranslation: CGSize = .zero
 
-    private let minZoom: CGFloat = 1
+    /// 1 is the in-flight framing; below it pulls back to catch a track that
+    /// wandered outside the map the player was flying with.
+    private let minZoom: CGFloat = 0.5
     private let maxZoom: CGFloat = 4
 
     private var events: [FlightLogEntry] {
@@ -591,7 +701,7 @@ struct ResultFlightMap: View {
             .contentShape(Rectangle())
             .clipped()
             .gesture(pinchGesture)
-            .simultaneousGesture(panGesture, including: zoom > minZoom + 0.02 ? .all : .subviews)
+            .simultaneousGesture(panGesture)
         }
     }
 
@@ -605,10 +715,11 @@ struct ResultFlightMap: View {
             zoomButton("minus", enabled: zoom > minZoom + 0.01) {
                 withAnimation(.easeOut(duration: 0.15)) {
                     zoom = max(minZoom, zoom / 1.35)
-                    if zoom <= minZoom + 0.001 { pan = .zero }
                 }
             }
-            zoomButton("arrow.counterclockwise", enabled: zoom > minZoom + 0.01 || pan != .zero) {
+            // Reset returns to the in-flight framing, which is zoom 1 — not the
+            // zoom-out limit.
+            zoomButton("arrow.counterclockwise", enabled: abs(zoom - 1) > 0.01 || pan != .zero) {
                 withAnimation(.easeOut(duration: 0.18)) {
                     zoom = 1
                     pan = .zero
@@ -641,7 +752,6 @@ struct ResultFlightMap: View {
             }
             .onEnded { value in
                 zoom = min(max(zoom * value.magnification, minZoom), maxZoom)
-                if zoom <= minZoom + 0.001 { pan = .zero }
             }
     }
 
@@ -844,6 +954,16 @@ private struct MapLayout {
     init(stats: GameStats, mission: Mission?, size: CGSize, zoom: CGFloat = 1, pan: CGSize = .zero) {
         self.size = size
         self.pan = pan
+
+        // Open on the framing the player flew with, so the replay reads at the
+        // scale and position they remember. Zoom / pan moves off it from there.
+        if let mission {
+            let frame = Self.inFlightFrame(mission: mission, isSolo: stats.isSolo)
+            mid = frame.mid
+            scale = Double(min(size.width, size.height)) / frame.span * Double(zoom)
+            return
+        }
+
         // Fit track / runway / events only — distant hazards must not pull the camera out.
         var points: [SIMD2<Double>] = stats.trackPath.map(\.position)
         points.append(SIMD2(stats.runwayX, stats.runwayY))
@@ -871,6 +991,18 @@ private struct MapLayout {
         let padded = span * 1.12
         let baseScale = Double(min(size.width, size.height) * 0.92) / padded
         scale = baseScale * Double(zoom)
+    }
+
+    /// The map each role actually had in the air: the solo nav map's fixed
+    /// frame, or the controller's north-up scope centred on the map origin.
+    private static func inFlightFrame(
+        mission: Mission,
+        isSolo: Bool
+    ) -> (mid: SIMD2<Double>, span: Double) {
+        if isSolo {
+            return SoloHazardField.fixedMapFrame(mission: mission)
+        }
+        return (.zero, mission.radarRangeM * 2)
     }
 
     func project(_ p: SIMD2<Double>) -> CGPoint {

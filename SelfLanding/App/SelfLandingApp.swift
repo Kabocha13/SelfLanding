@@ -9,7 +9,13 @@ struct SelfLandingApp: App {
             RootView()
                 .cockpitStyle()
                 .preferredColorScheme(.dark)
-                .onAppear { OrientationLock.lockPortrait() }
+                .onAppear {
+                    OrientationLock.lockPortrait()
+                    // Signs in silently when the player already has Game Center;
+                    // otherwise it just parks the sign-in sheet until they open
+                    // the ranking.
+                    GameCenterService.shared.start()
+                }
         }
     }
 }
