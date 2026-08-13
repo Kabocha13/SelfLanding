@@ -10,6 +10,10 @@ packages:
     from: "13.7.0"
 settings:
   base:
+    # Info.plist is generated from this file, so the version lives here or it
+    # gets reverted on the next `xcodegen generate`.
+    MARKETING_VERSION: "1.1"
+    CURRENT_PROJECT_VERSION: "2"
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
@@ -36,6 +40,8 @@ targets:
       path: SelfLanding/Info.plist
       properties:
         CFBundleDisplayName: SELF LAND
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
