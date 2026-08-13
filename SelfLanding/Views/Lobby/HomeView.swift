@@ -680,6 +680,10 @@ struct PairingView: View {
 
     @State private var codeDigits = ""
     @FocusState private var codeFieldFocused: Bool
+    /// Searching this long with nothing found almost always means the other
+    /// side's Wi-Fi is off — a state no API will report, so it is inferred.
+    @State private var searchStalled = false
+    private let stallHintDelay: Duration = .seconds(15)
 
     private var role: Role { session.role }
     private var accent: Color { role == .pilot ? Theme.cyan : Theme.magenta }
@@ -722,12 +726,21 @@ struct PairingView: View {
                     pairCodePanel
                         .padding(.horizontal, 28)
 
+                    if let hint = troubleshootingHint {
+                        Text(hint)
+                            .font(Theme.caption)
+                            .foregroundStyle(Theme.amber.opacity(0.9))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 30)
+                            .transition(.opacity)
+                    }
+
                     VStack(alignment: .leading, spacing: 10) {
                         tip("相手の端末で「\(role.opposite.displayName)」を選んでください")
                         tip(role == .atc
                             ? "表示中の4桁をパイロットに伝えてください"
                             : "管制官が表示した4桁を入力してください")
-                        tip("Bluetooth を ON にしてください（機内モード可）")
+                        tip("Wi-Fi を ON にしてください")
                     }
                     .padding(.horizontal, 32)
                     .contentShape(Rectangle())
@@ -768,6 +781,14 @@ struct PairingView: View {
                 codeDigits = existing
             }
         }
+        .task(id: session.connectionState) {
+            searchStalled = false
+            guard session.connectionState == .searching else { return }
+            try? await Task.sleep(for: stallHintDelay)
+            guard !Task.isCancelled else { return }
+            searchStalled = true
+        }
+        .animation(.easeInOut(duration: 0.2), value: searchStalled)
         .onChange(of: codeDigits) { _, newValue in
             guard role == .pilot else { return }
             let normalized = MultipeerSession.normalizedPairCode(newValue)
@@ -922,6 +943,14 @@ struct PairingView: View {
         guard index < codeDigits.count else { return "" }
         let i = codeDigits.index(codeDigits.startIndex, offsetBy: index)
         return String(codeDigits[i])
+    }
+
+    /// The OS reports a hard failure only when discovery cannot start at all;
+    /// a long fruitless search has to be diagnosed by elapsed time instead.
+    private var troubleshootingHint: String? {
+        if let error = session.discoveryError { return error }
+        guard searchStalled, session.connectionState == .searching else { return nil }
+        return "見つかりません。2台とも Wi-Fi が ON になっているか確認してください"
     }
 
     private var statusText: String {
