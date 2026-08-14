@@ -114,6 +114,11 @@ struct HomeView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
             Spacer(minLength: 8)
+            // Only appears where the consent form was required, so most players
+            // never see it and the row keeps its width.
+            if ads.isPrivacyOptionsRequired {
+                privacyOptionsButton(m)
+            }
             // Rides in the title row rather than inside the solo card: the cards
             // already fill the screen exactly, and this row has spare width but
             // the cards have no spare height.
@@ -121,6 +126,25 @@ struct HomeView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.bottom, m.cardGap * 0.2)
+    }
+
+    /// Reopens the ad consent form. Required to be reachable from the app in the
+    /// regions that made the form appear in the first place.
+    private func privacyOptionsButton(_ m: HomeMetrics) -> some View {
+        Button {
+            Task { await ads.presentPrivacyOptions() }
+        } label: {
+            Image(systemName: "hand.raised")
+                .font(.system(size: m.control, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.55))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+                .background(Capsule(style: .continuous).fill(Color.white.opacity(0.07)))
+                .overlay(Capsule(style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
+                .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("広告のプライバシー設定")
     }
 
     /// Ranking runs in monthly seasons, so the month is the label — it is the

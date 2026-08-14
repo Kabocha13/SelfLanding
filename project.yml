@@ -12,12 +12,14 @@ settings:
   base:
     # Info.plist is generated from this file, so the version lives here or it
     # gets reverted on the next `xcodegen generate`.
-    MARKETING_VERSION: "1.1"
-    CURRENT_PROJECT_VERSION: "2"
+    MARKETING_VERSION: "1.2"
+    CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
-    TARGETED_DEVICE_FAMILY: "1"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     CODE_SIGN_STYLE: Automatic
+    # Set here rather than in Xcode: the project is generated, so a team picked
+    # in Signing & Capabilities is thrown away by the next `xcodegen generate`.
+    DEVELOPMENT_TEAM: 6QJH5APA6Q
 targets:
   SelfLanding:
     type: application
@@ -34,6 +36,15 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.shimoda.SelfLanding
+        # iPhone only. Has to live on the target: xcodegen writes its own
+        # "1,2" default there, which outranks anything set project-wide.
+        TARGETED_DEVICE_FAMILY: "1"
+        # Keeps the app off Apple silicon Macs and Vision Pro. Two phones in the
+        # same room passing a flight between them is the whole game, so a
+        # "Designed for iPhone" listing on either would only disappoint.
+        SUPPORTS_MACCATALYST: "NO"
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: "NO"
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: "NO"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_ENTITLEMENTS: SelfLanding/SelfLanding.entitlements
     info:

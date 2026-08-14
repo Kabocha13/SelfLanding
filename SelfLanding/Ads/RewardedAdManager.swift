@@ -34,25 +34,52 @@ final class RewardedAdManager: NSObject, ObservableObject {
     @Published private(set) var isLoading = false
     /// The ad is on screen. Used to keep the UI from stacking a second request.
     @Published private(set) var isPresenting = false
+    /// Where the law behind the consent form applies, the player has to be able
+    /// to reopen it and change their mind. False everywhere else, and the entry
+    /// point is hidden rather than shown as a dead end.
+    @Published private(set) var isPrivacyOptionsRequired = false
 
     private var ad: RewardedAd?
     private var didStart = false
+    /// `MobileAds.start` has run. It has to precede every request, and a
+    /// relaunch with consent already stored skips the path that used to call it.
+    private var didStartSDK = false
+    /// The in-flight consent/tracking/SDK sequence, so two callers arriving at
+    /// once wait on one run instead of stacking two consent forms.
+    private var preparation: Task<Void, Never>?
     private var dismissal: CheckedContinuation<Void, Never>?
     private var earnedThisPresentation = false
 
-    /// Consent, then tracking, then the SDK, then an ad. The order is the whole
-    /// point: starting MobileAds before consent is resolved is what makes it
-    /// fall back to serving nothing at all in the EEA, and asking for tracking
-    /// before the consent form would put two permission sheets back to back.
     func start() {
         guard !didStart else { return }
         didStart = true
         Task {
-            await requestConsent()
-            await requestTracking()
-            MobileAds.shared.start(completionHandler: nil)
+            await prepare()
             await load()
         }
+    }
+
+    /// Consent, then tracking, then the SDK. The order is the whole point:
+    /// starting MobileAds before consent is resolved is what makes it fall back
+    /// to serving nothing at all in the EEA, and asking for tracking before the
+    /// consent form would put two permission sheets back to back.
+    ///
+    /// Safe to run again, and it has to be: a launch with no signal leaves
+    /// consent unresolved, which is a normal first launch for a game meant to be
+    /// played in airplane mode.
+    private func prepare() async {
+        if let preparation { return await preparation.value }
+        let task = Task { @MainActor in
+            await requestConsent()
+            await requestTracking()
+            if !didStartSDK {
+                MobileAds.shared.start(completionHandler: nil)
+                didStartSDK = true
+            }
+        }
+        preparation = task
+        await task.value
+        preparation = nil
     }
 
     /// Shows the ad and reports whether the player watched far enough to earn it.
@@ -84,12 +111,20 @@ final class RewardedAdManager: NSObject, ObservableObject {
     /// Safe to call at any time; does nothing if one is already warm or in flight.
     func load() async {
         guard ad == nil, !isLoading, !isPresenting else { return }
+        isLoading = true
+        defer { isLoading = false }
+
+        // A launch with no connection leaves consent unresolved, and the SDK
+        // will not serve until it is. Retrying here is what keeps the player
+        // from staring at a dead ad button for the rest of the session — the
+        // sheet calls this every time it opens, so reconnecting is enough.
+        if !ConsentInformation.shared.canRequestAds || !didStartSDK {
+            await prepare()
+        }
         guard ConsentInformation.shared.canRequestAds else {
             log.info("ads not permitted by consent state")
             return
         }
-        isLoading = true
-        defer { isLoading = false }
         do {
             ad = try await RewardedAd.load(with: Self.adUnitID, request: Request())
             isReady = true
@@ -113,12 +148,38 @@ final class RewardedAdManager: NSObject, ObservableObject {
             log.info("consent info update failed: \(error.localizedDescription)")
             return
         }
+        refreshPrivacyOptionsRequirement()
         guard let host = RootPresenter.top() else { return }
         do {
             try await ConsentForm.loadAndPresentIfRequired(from: host)
         } catch {
             log.info("consent form failed: \(error.localizedDescription)")
         }
+        refreshPrivacyOptionsRequirement()
+    }
+
+    /// Reopens the consent form so the player can withdraw or change what they
+    /// agreed to. Google's consent policy requires this to be reachable from the
+    /// app wherever the form itself was required, not just at first launch.
+    func presentPrivacyOptions() async {
+        guard let host = RootPresenter.top() else { return }
+        do {
+            try await ConsentForm.presentPrivacyOptionsForm(from: host)
+        } catch {
+            log.info("privacy options form failed: \(error.localizedDescription)")
+        }
+        refreshPrivacyOptionsRequirement()
+        // Withdrawn consent has to take the warm ad with it — it was fetched
+        // under permission that no longer holds.
+        if !ConsentInformation.shared.canRequestAds {
+            ad = nil
+            isReady = false
+        }
+    }
+
+    private func refreshPrivacyOptionsRequirement() {
+        isPrivacyOptionsRequired =
+            ConsentInformation.shared.privacyOptionsRequirementStatus == .required
     }
 
     /// The IDFA prompt, which is what makes the ads personalised. Declining is a
