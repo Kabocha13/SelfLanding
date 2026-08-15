@@ -2,8 +2,16 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- False, with no tracking domains, on purpose. The IDFA disclosure is
+	     carried by GoogleMobileAds' own manifest, which declares DeviceID with
+	     NSPrivacyCollectedDataTypeTracking=true; Apple aggregates that into the
+	     app's privacy report. Setting this true here would oblige us to list
+	     Google's ad domains, and iOS fails requests to listed domains whenever
+	     tracking is not authorized — which would take non-personalized ads down
+	     with it, since they come from the same hosts. The "used to track you"
+	     declaration lives in App Store Connect. -->
 	<key>NSPrivacyTracking</key>
-	<true/>
+	<false/>
 	<key>NSPrivacyTrackingDomains</key>
 	<array/>
 	<key>NSPrivacyCollectedDataTypes</key>
