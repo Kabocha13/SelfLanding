@@ -248,8 +248,6 @@ struct SoloPilotPanel: View {
     /// When true, only warnings + flight log (距離などは別枠).
     var logsOnly: Bool = false
 
-    private let logLimit = 8
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(logsOnly ? "記録" : "情報")
@@ -302,15 +300,15 @@ struct SoloPilotPanel: View {
                     .padding(.bottom, 4)
             }
 
-            let logs = Array(game.flightLog.suffix(logLimit).reversed())
+            let logs = Array(game.flightLog.reversed())
             if logs.isEmpty {
                 Text("—")
                     .font(Theme.instrument(11))
                     .foregroundStyle(.white.opacity(0.2))
                 Spacer(minLength: 0)
             } else {
-                ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 5) {
+                ScrollView(showsIndicators: true) {
+                    LazyVStack(alignment: .leading, spacing: 5) {
                         ForEach(logs) { entry in
                             logRow(entry)
                         }

@@ -25,7 +25,7 @@
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>機内モードでも2台のiPhoneを直接つなぐためにBluetoothを使用します。</string>
+	<string>近くのiPhoneを見つけて直接つなぐためにBluetoothを使用します。</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_self-landing._tcp</string>

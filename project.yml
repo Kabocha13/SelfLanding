@@ -59,7 +59,7 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NSLocalNetworkUsageDescription: 近くのiPhoneと直接接続して2人プレイを行うために使用します。
-        NSBluetoothAlwaysUsageDescription: 機内モードでも2台のiPhoneを直接つなぐためにBluetoothを使用します。
+        NSBluetoothAlwaysUsageDescription: 近くのiPhoneを見つけて直接つなぐためにBluetoothを使用します。
         NSBonjourServices:
           - _self-landing._tcp
           - _self-landing._udp

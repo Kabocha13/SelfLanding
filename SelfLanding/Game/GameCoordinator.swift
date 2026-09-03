@@ -113,6 +113,12 @@ final class GameCoordinator: ObservableObject {
     @Published private(set) var sharedFuelPct: Int?
     @Published private(set) var radarContactLost = false
 
+    /// True while the peer link is down but still being retried. The flight
+    /// keeps running — the pilot is the source of truth and the ATC catches up
+    /// from the state stream once the link is back — but nothing can be sent
+    /// across in the meantime, so the transmit controls are held shut.
+    @Published private(set) var linkInterrupted = false
+
     // Result
     @Published private(set) var outcome: GameOutcome?
     @Published private(set) var finalStats: GameStats?
@@ -251,6 +257,20 @@ final class GameCoordinator: ObservableObject {
             lastTickDate = Date()
             FlightAmbientSound.resume()
         }
+    }
+
+    /// Reported by whoever owns the transport when the peer link drops and
+    /// again when it comes back. The flight is deliberately left running.
+    func setLinkInterrupted(_ interrupted: Bool) {
+        guard linkInterrupted != interrupted else { return }
+        linkInterrupted = interrupted
+        if interrupted {
+            // Snapshots stop either way, but a dropped link is not the storm
+            // blackout the watchdog would announce.
+            contactTimeoutTask?.cancel()
+            contactTimeoutTask = nil
+        }
+        log.info("link interrupted=\(interrupted)")
     }
 
     /// Abort the current flight without changing cockpit layout.
@@ -1130,7 +1150,7 @@ final class GameCoordinator: ObservableObject {
     // MARK: - ATC actions
 
     func sendInstruction(kind: InstructionKind, value: Int) {
-        guard phase == .playing, !radarContactLost else { return }
+        guard phase == .playing, !radarContactLost, !linkInterrupted else { return }
         if kind == .clearedToLand, landingClearanceSent { return }
         let instruction = Instruction(kind: kind, value: value)
         if kind.isFlightDirective {
@@ -1451,11 +1471,11 @@ final class GameCoordinator: ObservableObject {
         contactTimeoutTask?.cancel()
         // Snapshots already in flight when the game paused must not restart the
         // watchdog the pause just cancelled.
-        guard !isPausedForUI else { return }
+        guard !isPausedForUI, !linkInterrupted else { return }
         contactTimeoutTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 900_000_000)
             guard !Task.isCancelled, let self, self.phase == .playing else { return }
-            guard !self.radarContactLost else { return }
+            guard !self.radarContactLost, !self.linkInterrupted else { return }
             self.radarContactLost = true
             self.appendATCNotice("通信途絶 — 雷雲内のため指示・通信不可", isAlert: true)
         }

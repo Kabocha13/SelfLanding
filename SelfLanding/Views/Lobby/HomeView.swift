@@ -751,12 +751,30 @@ struct PairingView: View {
                         .padding(.horizontal, 28)
 
                     if let hint = troubleshootingHint {
-                        Text(hint)
-                            .font(Theme.caption)
-                            .foregroundStyle(Theme.amber.opacity(0.9))
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 30)
-                            .transition(.opacity)
+                        VStack(spacing: 10) {
+                            Text(hint)
+                                .font(Theme.caption)
+                                .foregroundStyle(Theme.amber.opacity(0.9))
+                                .multilineTextAlignment(.center)
+                            // Denying the local-network prompt is invisible to
+                            // the app — discovery simply never reports anything
+                            // — so the way back to it has to be offered rather
+                            // than waited for.
+                            Button {
+                                openAppSettings()
+                            } label: {
+                                Text("設定を開く（Wi-Fi / ローカルネットワーク）")
+                                    .font(Theme.caption.weight(.semibold))
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 9)
+                                    .background(Theme.amber)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 30)
+                        .transition(.opacity)
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
@@ -963,6 +981,11 @@ struct PairingView: View {
         codeFieldFocused = false
     }
 
+    private func openAppSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+    }
+
     private func digit(at index: Int) -> String {
         guard index < codeDigits.count else { return "" }
         let i = codeDigits.index(codeDigits.startIndex, offsetBy: index)
@@ -974,7 +997,8 @@ struct PairingView: View {
     private var troubleshootingHint: String? {
         if let error = session.discoveryError { return error }
         guard searchStalled, session.connectionState == .searching else { return nil }
-        return "見つかりません。2台とも Wi-Fi が ON になっているか確認してください"
+        return "見つかりません。2台とも Wi-Fi を ON にして、"
+            + "「ローカルネットワーク」の許可が SELF LAND に出ているか確認してください"
     }
 
     private var statusText: String {
@@ -991,6 +1015,8 @@ struct PairingView: View {
             return "接続中…"
         case .connected:
             return "接続完了"
+        case .reconnecting:
+            return "接続が切れました。再接続しています…"
         case .lost:
             return "接続が切れました。再試行中…"
         }
@@ -1024,6 +1050,7 @@ struct PairingView: View {
         case .searching: return Theme.amber
         case .connecting: return Theme.cyan
         case .connected: return Theme.accent
+        case .reconnecting: return Theme.amber
         case .lost: return Theme.alertRed
         }
     }
@@ -1034,6 +1061,7 @@ struct PairingView: View {
         case .searching: return "検索中"
         case .connecting: return "接続中"
         case .connected: return "接続完了"
+        case .reconnecting: return "再接続中"
         case .lost: return "切断"
         }
     }

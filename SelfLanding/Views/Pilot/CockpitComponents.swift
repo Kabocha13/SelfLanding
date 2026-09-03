@@ -948,8 +948,6 @@ struct CockpitFuelPanel: View {
 struct CockpitInfoPanel: View {
     @ObservedObject var game: GameCoordinator
 
-    private let logLimit = 12
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
@@ -963,8 +961,8 @@ struct CockpitInfoPanel: View {
             }
             .padding(.bottom, 10)
 
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 0) {
+            ScrollView(showsIndicators: true) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     if let displayed = displayedInstruction {
                         instructionBlock(displayed.instruction, status: displayed.status)
                     }
@@ -992,7 +990,7 @@ struct CockpitInfoPanel: View {
                         )
                     }
 
-                    let logs = Array(game.flightLog.suffix(logLimit).reversed())
+                    let logs = Array(game.flightLog.reversed())
                     ForEach(logs) { entry in
                         tapeLine(
                             mark: toneMark(entry.tone),
@@ -1018,7 +1016,9 @@ struct CockpitInfoPanel: View {
                     title: "指示を拒否",
                     isActive: false,
                     accent: Theme.alertRed,
-                    isEnabled: !game.activeWarnings.contains(.storm),
+                    // A refusal the ATC never receives would leave the two
+                    // sides disagreeing about the instruction.
+                    isEnabled: !game.activeWarnings.contains(.storm) && !game.linkInterrupted,
                     isAction: true,
                     action: {
                         if let current = game.inbox.first {

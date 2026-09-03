@@ -56,6 +56,7 @@ struct MultiplayerHostView: View {
 
     @StateObject private var session: MultipeerSession
     @State private var game: GameCoordinator?
+    @Environment(\.scenePhase) private var scenePhase
 
     init(role: Role, difficulty: Difficulty, onExit: @escaping () -> Void) {
         self.role = role
@@ -70,6 +71,9 @@ struct MultiplayerHostView: View {
                 GameShellView(
                     game: game,
                     connectionLost: session.connectionState == .lost,
+                    reconnectSeconds: session.connectionState == .reconnecting
+                        ? session.reconnectSecondsRemaining
+                        : nil,
                     onExit: {
                         game.stop()
                         onExit()
@@ -89,8 +93,22 @@ struct MultiplayerHostView: View {
             if state == .connected, game == nil {
                 game = GameCoordinator(role: role, transport: session, difficulty: difficulty)
             }
+            game?.setLinkInterrupted(state == .reconnecting || state == .lost)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // Multipeer drops its links in the background and nothing brings
+            // them back on its own.
+            guard phase == .active else { return }
+            session.refreshAfterForeground()
+        }
+        .onAppear {
+            // Pairing can sit for a while — the ATC shows a code and waits for
+            // the pilot to type it — and a screen that locks stops the
+            // advertiser dead, which reads as "it never connects".
+            UIApplication.shared.isIdleTimerDisabled = true
         }
         .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
             game?.stop()
             if game == nil { session.shutdown() }
         }
@@ -125,6 +143,7 @@ struct SoloHostView: View {
         GameShellView(
             game: game,
             connectionLost: false,
+            reconnectSeconds: nil,
             onExit: {
                 game.stop()
                 OrientationLock.lockPortrait()
@@ -141,6 +160,9 @@ struct SoloHostView: View {
 struct GameShellView: View {
     @ObservedObject var game: GameCoordinator
     var connectionLost: Bool
+    /// Non-nil while the link is down but still being retried, counting down
+    /// the seconds left before the flight is called off.
+    var reconnectSeconds: Int?
     let onExit: () -> Void
     @State private var showRetireConfirm = false
 
@@ -200,6 +222,19 @@ struct GameShellView: View {
                 .allowsHitTesting(!showRetireConfirm)
             }
 
+            // Deliberately not a blocking overlay: the flight carries on
+            // while the link is being rebuilt, and stopping it would only
+            // freeze one of the two devices.
+            if let reconnectSeconds, game.phase != .result {
+                VStack {
+                    reconnectBanner(secondsLeft: reconnectSeconds)
+                    Spacer(minLength: 0)
+                }
+                .safeAreaPadding(.top, 4)
+                .padding(.leading, 10)
+                .allowsHitTesting(false)
+            }
+
             if showRetireConfirm, game.phase == .playing {
                 retireConfirmOverlay
             }
@@ -238,6 +273,24 @@ struct GameShellView: View {
             }
             applyOrientation(for: phase)
         }
+    }
+
+    private func reconnectBanner(secondsLeft: Int) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "antenna.radiowaves.left.and.right")
+                .font(Theme.caption.weight(.bold))
+                .foregroundStyle(Theme.amber)
+                .symbolEffect(.pulse)
+            Text("再接続中… 残り \(secondsLeft) 秒")
+                .font(Theme.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.9))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color.black.opacity(0.6))
+        .clipShape(Capsule())
+        .overlay(Capsule().stroke(Theme.amber.opacity(0.55), lineWidth: 1))
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var retireConfirmOverlay: some View {

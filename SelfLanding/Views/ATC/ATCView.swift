@@ -407,15 +407,24 @@ struct InstructionComposer: View {
     @Environment(\.coopTutorialTarget) private var coachTarget
 
     private var canTransmit: Bool {
-        game.phase == .playing && !game.radarContactLost
+        game.phase == .playing && transmitBlockedReason == nil
+    }
+
+    /// Nothing sent while the link is down survives, so the controls say why
+    /// rather than swallowing the instruction. The peer link is reported ahead
+    /// of the storm blackout: it is the more accurate answer once known.
+    private var transmitBlockedReason: String? {
+        if game.linkInterrupted { return "再接続中" }
+        if game.radarContactLost { return "通信途絶中" }
+        return nil
     }
 
     var body: some View {
         VStack(spacing: 8) {
-            if game.radarContactLost {
-                Text("通信途絶中 — 指示を送れません")
+            if let reason = transmitBlockedReason {
+                Text("\(reason) — 指示を送れません")
                     .font(Theme.caption.weight(.bold))
-                    .foregroundStyle(Theme.magenta)
+                    .foregroundStyle(game.linkInterrupted ? Theme.amber : Theme.magenta)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
@@ -456,7 +465,7 @@ struct InstructionComposer: View {
 
             transmitButton(
                 mark: "TX",
-                title: game.radarContactLost ? "通信途絶中" : sendLabel,
+                title: transmitBlockedReason ?? sendLabel,
                 actionLabel: canTransmit ? "送信" : "不可",
                 accent: Theme.magenta,
                 enabled: canTransmit,
@@ -487,7 +496,7 @@ struct InstructionComposer: View {
 
     private var landingClearanceLabel: String {
         if game.landingClearanceSent { return "着陸許可 送信済み" }
-        if game.radarContactLost { return "通信途絶中" }
+        if let reason = transmitBlockedReason { return reason }
         return "着陸許可を出す"
     }
 
@@ -636,9 +645,9 @@ struct ATCLogStrip: View {
                     .foregroundStyle(.white.opacity(0.28))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                ScrollView(showsIndicators: false) {
+                ScrollView(showsIndicators: true) {
                     LazyVStack(alignment: .leading, spacing: 5) {
-                        ForEach(log.suffix(16).reversed()) { entry in
+                        ForEach(log.reversed()) { entry in
                             logLine(entry)
                         }
                     }

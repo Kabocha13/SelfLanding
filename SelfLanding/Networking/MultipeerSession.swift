@@ -4,8 +4,9 @@ import os.log
 
 private let log = Logger(subsystem: "com.shimoda.SelfLanding", category: "mc")
 
-/// Offline peer-to-peer link. ATC advertises a 4-digit pair code; the pilot
-/// browses and invites only matching advertisers.
+/// Offline peer-to-peer link. Both sides advertise and browse; a 4-digit pair
+/// code carried in the discovery info and in the invitation context decides
+/// which two devices are allowed to talk.
 @MainActor
 final class MultipeerSession: NSObject, ObservableObject, GameTransport {
     enum ConnectionState: Equatable {
@@ -13,12 +14,25 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
         case searching
         case connecting
         case connected
+        /// The link dropped after it had settled. Discovery is running again
+        /// underneath the flight, which keeps going until the window expires.
+        case reconnecting
         case lost
     }
 
     static let serviceType = "self-landing"
     static let pairCodeLength = 4
     private static let inviteTimeout: TimeInterval = 20
+    /// How long a dropped link keeps trying before the flight is called off.
+    /// Peer-to-peer Wi-Fi drops for a few seconds all the time — a notification,
+    /// a Wi-Fi scan, another app reaching for the same radio — so treating the
+    /// first `notConnected` as the end of the game ends most flights early.
+    private static let reconnectWindow: TimeInterval = 45
+    /// The pilot invites as soon as it sees the ATC. Both sides advertise and
+    /// browse, so the ATC can rescue a pairing where that direction never
+    /// lands — but only after a wait long enough that the two cannot normally
+    /// be inviting each other at the same moment.
+    private static let atcFallbackInviteDelay: Duration = .seconds(6)
     /// MCSession reports `.connected` before the transport has settled. A peer
     /// that drops inside this window is a failed handshake, not a lost flight,
     /// so the state is published only after it holds.
@@ -30,6 +44,9 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
     /// for reading the Wi-Fi switch, so this failure is the only hard signal
     /// available that discovery cannot work on this device right now.
     @Published private(set) var discoveryError: String?
+    /// Counts down while `.reconnecting` so the UI can say how long the flight
+    /// has left before it is given up on.
+    @Published private(set) var reconnectSecondsRemaining: Int?
     var onMessage: ((GameMessage) -> Void)?
 
     let role: Role
@@ -42,18 +59,23 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
     /// to, and that tears the live session down.
     private var invitedPeers: Set<MCPeerID> = []
     private var inviteExpiryTasks: [MCPeerID: Task<Void, Never>] = [:]
+    private var fallbackInviteTasks: [MCPeerID: Task<Void, Never>] = [:]
     private var connectConfirmTask: Task<Void, Never>?
+    private var reconnectDeadlineTask: Task<Void, Never>?
 
     init(role: Role) {
         self.role = role
         let name = (role == .pilot ? "PILOT-" : "ATC-") + String(format: "%04d", Int.random(in: 0...9999))
         myPeerID = MCPeerID(displayName: name)
-        session = MCSession(peer: myPeerID, securityIdentity: nil, encryptionPreference: .required)
+        // `.optional` rather than `.required`: nothing here is worth protecting
+        // — a pair code and an aircraft position — and requiring encryption
+        // makes the handshake fail outright on links that would otherwise work.
+        session = MCSession(peer: myPeerID, securityIdentity: nil, encryptionPreference: .optional)
         super.init()
         session.delegate = self
     }
 
-    /// Validates and begins advertising (ATC) or browsing (pilot) with the pair code.
+    /// Validates the pair code and starts discovery with it.
     @discardableResult
     func startMatching(withCode rawCode: String) -> Bool {
         let code = Self.normalizedPairCode(rawCode)
@@ -64,27 +86,7 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
         pairCode = code
         discoveryError = nil
         connectionState = .searching
-
-        if role == .atc {
-            let adv = MCNearbyServiceAdvertiser(
-                peer: myPeerID,
-                discoveryInfo: [
-                    "role": Role.atc.rawValue,
-                    "code": code,
-                ],
-                serviceType: Self.serviceType
-            )
-            adv.delegate = self
-            adv.startAdvertisingPeer()
-            advertiser = adv
-            log.info("advertising as \(self.myPeerID.displayName) code=\(code)")
-        } else {
-            let br = MCNearbyServiceBrowser(peer: myPeerID, serviceType: Self.serviceType)
-            br.delegate = self
-            br.startBrowsingForPeers()
-            browser = br
-            log.info("browsing as \(self.myPeerID.displayName) code=\(code)")
-        }
+        startDiscovery(code: code)
         return true
     }
 
@@ -98,10 +100,30 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
 
     /// Clears the code and returns to the input-wait state.
     func resetPairCode() {
-        guard connectionState != .connected, connectionState != .connecting else { return }
+        guard connectionState != .connected,
+              connectionState != .connecting,
+              connectionState != .reconnecting
+        else { return }
         stopDiscovery()
         pairCode = nil
         connectionState = .waitingForCode
+    }
+
+    /// Multipeer tears its links down when the app leaves the foreground, and
+    /// nothing re-reports the peers on the way back, so returning to the app
+    /// has to rebuild discovery by hand.
+    func refreshAfterForeground() {
+        switch connectionState {
+        case .searching, .connecting:
+            guard session.connectedPeers.isEmpty else { return }
+            connectionState = .searching
+            rebuildDiscovery()
+        case .connected, .reconnecting:
+            guard session.connectedPeers.isEmpty else { return }
+            beginReconnecting()
+        case .waitingForCode, .lost:
+            break
+        }
     }
 
     static func randomPairCode() -> String {
@@ -120,6 +142,7 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
     func shutdown() {
         connectConfirmTask?.cancel()
         connectConfirmTask = nil
+        clearReconnectCountdown()
         stopDiscovery()
         session.disconnect()
         onMessage = nil
@@ -135,6 +158,31 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
         normalizedPairCode(raw).count == pairCodeLength
     }
 
+    /// Both roles advertise *and* browse. Which of the two directions a given
+    /// pair of devices manages to carry is not something either side can know
+    /// in advance, so running only one of them halves the chance of ever
+    /// meeting.
+    private func startDiscovery(code: String) {
+        let adv = MCNearbyServiceAdvertiser(
+            peer: myPeerID,
+            discoveryInfo: [
+                "role": role.rawValue,
+                "code": code,
+            ],
+            serviceType: Self.serviceType
+        )
+        adv.delegate = self
+        adv.startAdvertisingPeer()
+        advertiser = adv
+
+        let br = MCNearbyServiceBrowser(peer: myPeerID, serviceType: Self.serviceType)
+        br.delegate = self
+        br.startBrowsingForPeers()
+        browser = br
+
+        log.info("discovery up as \(self.myPeerID.displayName) role=\(self.role.rawValue) code=\(code)")
+    }
+
     /// `releasing: false` keeps the advertiser/browser alive so discovery can be
     /// resumed if the freshly connected peer turns out not to stick.
     private func stopDiscovery(releasing: Bool = true) {
@@ -147,55 +195,154 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
         invitedPeers.removeAll()
         inviteExpiryTasks.values.forEach { $0.cancel() }
         inviteExpiryTasks.removeAll()
+        fallbackInviteTasks.values.forEach { $0.cancel() }
+        fallbackInviteTasks.removeAll()
     }
 
     /// Rebuilds discovery from scratch. Restarting an advertiser/browser that
     /// was never stopped is a no-op, and a browser will not re-report a peer it
     /// still considers found — so after a failed handshake the pilot would sit
     /// on "searching" forever without a full teardown.
-    private func resumeDiscoveryIfNeeded() {
+    private func rebuildDiscovery() {
         guard let code = pairCode else {
             connectionState = .waitingForCode
             return
         }
         stopDiscovery()
-        connectionState = .searching
         log.info("rebuilding discovery for code=\(code)")
-        _ = startMatching(withCode: code)
+        startDiscovery(code: code)
     }
+
+    // MARK: - Reconnection
+
+    /// A link that drops after it settled is almost always a transient radio
+    /// blip, so the session object is kept and discovery restarted underneath
+    /// the flight. The game is only called off once the window runs out.
+    private func beginReconnecting() {
+        guard pairCode != nil else {
+            connectionState = .waitingForCode
+            return
+        }
+        if connectionState != .reconnecting {
+            log.info("link dropped, reconnecting for \(Int(Self.reconnectWindow))s")
+            connectionState = .reconnecting
+            startReconnectCountdown()
+        }
+        rebuildDiscovery()
+    }
+
+    private func startReconnectCountdown() {
+        reconnectDeadlineTask?.cancel()
+        let deadline = Date().addingTimeInterval(Self.reconnectWindow)
+        reconnectSecondsRemaining = Int(Self.reconnectWindow)
+        reconnectDeadlineTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self, self.connectionState == .reconnecting else { return }
+                let remaining = Int(deadline.timeIntervalSinceNow.rounded(.up))
+                if remaining <= 0 {
+                    self.giveUpReconnecting()
+                    return
+                }
+                self.reconnectSecondsRemaining = remaining
+            }
+        }
+    }
+
+    private func clearReconnectCountdown() {
+        reconnectDeadlineTask?.cancel()
+        reconnectDeadlineTask = nil
+        reconnectSecondsRemaining = nil
+    }
+
+    private func giveUpReconnecting() {
+        log.info("reconnect window expired")
+        clearReconnectCountdown()
+        stopDiscovery()
+        connectionState = .lost
+    }
+
+    // MARK: - Peer state
 
     private func handlePeerStateChange(_ peerState: MCSessionState, peer: MCPeerID) {
         log.info("peer \(peer.displayName) state \(peerState.rawValue)")
         switch peerState {
         case .connecting:
-            if connectionState != .connected { connectionState = .connecting }
+            if connectionState != .connected, connectionState != .reconnecting {
+                connectionState = .connecting
+            }
         case .connected:
             cancelInviteExpiry(for: peer)
+            cancelFallbackInvite(for: peer)
             // Keep the advertiser/browser objects: the link is not confirmed yet.
             stopDiscovery(releasing: false)
             connectConfirmTask?.cancel()
             connectConfirmTask = Task { [weak self] in
                 try? await Task.sleep(for: Self.connectConfirmDelay)
                 guard !Task.isCancelled, let self, !self.session.connectedPeers.isEmpty else { return }
+                self.clearReconnectCountdown()
                 self.connectionState = .connected
             }
         case .notConnected:
             cancelInviteExpiry(for: peer)
+            cancelFallbackInvite(for: peer)
             invitedPeers.remove(peer)
             connectConfirmTask?.cancel()
             connectConfirmTask = nil
-            if connectionState == .connected {
-                connectionState = .lost
-            } else if pairCode != nil {
-                // Invitation failed, or the link dropped before it settled;
-                // keep looking with the same code.
-                resumeDiscoveryIfNeeded()
-            } else {
-                connectionState = .waitingForCode
+            // Another peer is still on the link — nothing to recover from.
+            guard session.connectedPeers.isEmpty else { return }
+            switch connectionState {
+            case .connected, .reconnecting:
+                beginReconnecting()
+            default:
+                if pairCode != nil {
+                    // Invitation failed, or the link dropped before it settled;
+                    // keep looking with the same code.
+                    connectionState = .searching
+                    rebuildDiscovery()
+                } else {
+                    connectionState = .waitingForCode
+                }
             }
         @unknown default:
             break
         }
+    }
+
+    // MARK: - Invitations
+
+    private func invite(_ peer: MCPeerID) {
+        guard let browser, let context = inviteContextData() else { return }
+        log.info("inviting \(peer.displayName) code=\(self.pairCode ?? "?")")
+        if connectionState != .reconnecting {
+            connectionState = .connecting
+        }
+        invitedPeers.insert(peer)
+        scheduleInviteExpiry(for: peer)
+        browser.invitePeer(peer, to: session, withContext: context, timeout: Self.inviteTimeout)
+    }
+
+    /// The pilot is the side that invites. When that never completes — its
+    /// invitation may not be reaching this device at all — the ATC takes over
+    /// rather than leaving the two staring at each other.
+    private func scheduleFallbackInvite(for peer: MCPeerID) {
+        guard fallbackInviteTasks[peer] == nil else { return }
+        fallbackInviteTasks[peer] = Task { [weak self] in
+            try? await Task.sleep(for: Self.atcFallbackInviteDelay)
+            guard !Task.isCancelled, let self else { return }
+            self.fallbackInviteTasks[peer] = nil
+            guard self.session.connectedPeers.isEmpty,
+                  self.invitedPeers.isEmpty,
+                  self.connectionState == .searching || self.connectionState == .reconnecting
+            else { return }
+            log.info("no invitation from \(peer.displayName), inviting it instead")
+            self.invite(peer)
+        }
+    }
+
+    private func cancelFallbackInvite(for peer: MCPeerID) {
+        fallbackInviteTasks[peer]?.cancel()
+        fallbackInviteTasks[peer] = nil
     }
 
     /// An invitation that is never answered leaves no session callback behind,
@@ -211,7 +358,10 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
                   self.connectionState != .connected
             else { return }
             log.info("invitation to \(peer.displayName) expired, resuming discovery")
-            self.resumeDiscoveryIfNeeded()
+            if self.connectionState != .reconnecting {
+                self.connectionState = .searching
+            }
+            self.rebuildDiscovery()
         }
     }
 
@@ -228,7 +378,7 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
 
     private func inviteContextData() -> Data? {
         guard let code = pairCode else { return nil }
-        return "\(Role.pilot.rawValue)|\(code)".data(using: .utf8)
+        return "\(role.rawValue)|\(code)".data(using: .utf8)
     }
 
     private func parseInviteContext(_ data: Data?) -> (role: String, code: String)? {
@@ -276,10 +426,16 @@ extension MultipeerSession: MCNearbyServiceAdvertiserDelegate {
             }
 
             let parsed = self.parseInviteContext(context)
+            // Both sides can end up inviting in the same instant. Accepting the
+            // peer we just invited collapses that into one session; refusing it
+            // would make the other side drop us and start over.
             let accept =
-                parsed?.role == Role.pilot.rawValue
+                parsed?.role == self.role.opposite.rawValue
                 && parsed?.code == self.pairCode
                 && self.session.connectedPeers.isEmpty
+            if accept {
+                self.cancelFallbackInvite(for: peerID)
+            }
             log.info(
                 "invitation from \(peerID.displayName) role=\(parsed?.role ?? "?") code=\(parsed?.code ?? "?") accept=\(accept)"
             )
@@ -303,25 +459,35 @@ extension MultipeerSession: MCNearbyServiceBrowserDelegate {
     ) {
         Task { @MainActor in
             guard
-                info?["role"] == Role.atc.rawValue,
-                info?["code"] == self.pairCode,
+                let code = self.pairCode,
+                info?["role"] == self.role.opposite.rawValue,
+                info?["code"] == code,
                 self.session.connectedPeers.isEmpty,
                 // Multiple interfaces (Wi-Fi and AWDL) re-report the same peer.
-                // Inviting it again would make the ATC drop the link it is
-                // already negotiating with us.
-                !self.invitedPeers.contains(peerID),
-                let context = self.inviteContextData()
+                // Inviting it again would make the other side drop the link it
+                // is already negotiating with us.
+                !self.invitedPeers.contains(peerID)
             else { return }
 
-            log.info("found ATC peer \(peerID.displayName) code=\(self.pairCode ?? "?"), inviting")
-            self.connectionState = .connecting
-            self.invitedPeers.insert(peerID)
-            self.scheduleInviteExpiry(for: peerID)
-            browser.invitePeer(peerID, to: self.session, withContext: context, timeout: Self.inviteTimeout)
+            log.info("found \(peerID.displayName) code=\(code)")
+            if self.role == .pilot {
+                self.invite(peerID)
+            } else {
+                self.scheduleFallbackInvite(for: peerID)
+            }
         }
     }
 
-    nonisolated func browser(_ browser: MCNearbyServiceBrowser, lostPeer peerID: MCPeerID) {}
+    nonisolated func browser(_ browser: MCNearbyServiceBrowser, lostPeer peerID: MCPeerID) {
+        Task { @MainActor in
+            // Without this the peer stays in `invitedPeers` and `foundPeer`
+            // ignores it for the whole invitation timeout when it comes back.
+            self.cancelFallbackInvite(for: peerID)
+            guard self.invitedPeers.remove(peerID) != nil else { return }
+            self.cancelInviteExpiry(for: peerID)
+            log.info("lost \(peerID.displayName) before it connected")
+        }
+    }
 
     nonisolated func browser(
         _ browser: MCNearbyServiceBrowser,
