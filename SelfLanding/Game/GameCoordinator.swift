@@ -962,12 +962,12 @@ final class GameCoordinator: ObservableObject {
         updateCabinCalls(sim: sim)
 
         if seatbeltFastened {
-            // Calm: −1/s. Shaking: no seatbelt wear penalty.
+            // Calm: −0.5/s. Shaking: no seatbelt wear penalty.
             if !shaking {
-                announcePts -= 1.0 * dt
+                announcePts -= 0.5 * dt
             }
         } else if shaking {
-            announcePts -= 3.2 * dt
+            announcePts -= 5.0 * dt
         }
 
         if greetingEndsAt != nil {

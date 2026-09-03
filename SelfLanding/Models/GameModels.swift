@@ -81,7 +81,7 @@ enum SoloScoreRules {
     /// a bump only ever lands on a ranking that is about to be replaced. Ship
     /// one mid-season and the board holds scores from two different games —
     /// `GameCenterService` will flag it rather than quietly mixing them.
-    static let version = 1
+    static let version = 2
 }
 
 struct WarningFlags: OptionSet, Codable, Equatable {
