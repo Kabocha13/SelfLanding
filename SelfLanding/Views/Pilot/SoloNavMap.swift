@@ -455,11 +455,18 @@ struct SoloAnnounceRail: View {
         return "機内食×\(game.mealAnnounceRemaining)"
     }
 
+    /// Net response tally: +1 per answered call, -1 per empty press or ignored
+    /// call. Sign matches `GameStats.cabinCallPoints` exactly (both are positive
+    /// only above a 50% response rate), so a wasted press is visibly a minus.
+    private var cabinCallNet: Int {
+        game.cabinCallsAnswered * 2 - game.cabinCallsTotal
+    }
+
     private var cabinCallTitle: String {
         if game.cabinCallActive {
             return "呼び出し中"
         }
-        return "客室コール \(game.cabinCallsAnswered)/\(game.cabinCallsTotal)"
+        return "客室コール \(cabinCallNet > 0 ? "+" : "")\(cabinCallNet)"
     }
 
     private var landingSoonTitle: String {

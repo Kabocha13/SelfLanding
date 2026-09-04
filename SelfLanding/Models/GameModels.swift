@@ -378,7 +378,7 @@ struct GameStats: Codable, Equatable {
 
     /// Full marks for answering every call light, 0 at a 50% response rate,
     /// full penalty if they are all ignored. Scored as a *rate* rather than a
-    /// per-call bounty on purpose: calls arrive every 1–5s, so paying per call
+    /// per-call bounty on purpose: calls arrive every 5–10s, so paying per call
     /// would make simply staying airborne longer the best way to farm points.
     static let cabinCallSwing = 400.0
 
