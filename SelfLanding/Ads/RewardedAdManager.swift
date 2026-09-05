@@ -38,9 +38,17 @@ final class RewardedAdManager: NSObject, ObservableObject {
     /// to reopen it and change their mind. False everywhere else, and the entry
     /// point is hidden rather than shown as a dead end.
     @Published private(set) var isPrivacyOptionsRequired = false
+    /// The player turned tracking down, in the prompt or in Settings before it
+    /// could appear. iOS never asks a second time, so this exists only to keep
+    /// the way back reachable — nothing about the ads themselves branches on it.
+    @Published private(set) var isTrackingDenied = ATTrackingManager.trackingAuthorizationStatus == .denied
 
     private var ad: RewardedAd?
     private var didStart = false
+    /// A consent info update has come back. Repeat runs of `prepare` skip the
+    /// fetch once it has, unless it came back still refusing ads — that is the
+    /// no-signal launch the retry in `load` is there for.
+    private var didResolveConsent = false
     /// `MobileAds.start` has run. It has to precede every request, and a
     /// relaunch with consent already stored skips the path that used to call it.
     private var didStartSDK = false
@@ -142,8 +150,13 @@ final class RewardedAdManager: NSObject, ObservableObject {
     /// Required before serving ads to players in the EEA and UK. Outside those
     /// regions `loadAndPresentIfRequired` resolves without showing anything.
     private func requestConsent() async {
+        // Already settled, and settled in favour of ads: nothing to refetch.
+        // The unresolved case deliberately falls through, because that is the
+        // launch with no signal that `load` sends back here after reconnecting.
+        if didResolveConsent, ConsentInformation.shared.canRequestAds { return }
         do {
             try await ConsentInformation.shared.requestConsentInfoUpdate(with: nil)
+            didResolveConsent = true
         } catch {
             log.info("consent info update failed: \(error.localizedDescription)")
             return
@@ -187,21 +200,57 @@ final class RewardedAdManager: NSObject, ObservableObject {
     /// player still earns their flight either way and nothing here branches on
     /// the answer.
     private func requestTracking() async {
-        guard ATTrackingManager.trackingAuthorizationStatus == .notDetermined else { return }
+        guard ATTrackingManager.trackingAuthorizationStatus == .notDetermined else {
+            refreshTrackingDenied()
+            return
+        }
         // iOS silently denies the request if the app is not frontmost, and a
         // cold launch can still be `.inactive` by the time the root view appears.
-        await waitUntilActive()
+        // Giving up rather than asking anyway leaves the status untouched, so
+        // the next caller — the solo credits sheet — gets a real attempt instead
+        // of inheriting a denial the player was never shown.
+        guard await waitUntilActive() else {
+            log.info("tracking prompt deferred: app never became active")
+            return
+        }
         let status = await ATTrackingManager.requestTrackingAuthorization()
         log.info("tracking authorization status=\(status.rawValue)")
+        refreshTrackingDenied()
     }
 
-    private func waitUntilActive() async {
-        guard UIApplication.shared.applicationState != .active else { return }
-        for await _ in NotificationCenter.default.notifications(
-            named: UIApplication.didBecomeActiveNotification
-        ) {
-            break
+    /// A second, deterministic run at the prompt, for the sheet the ads are
+    /// actually spent in.
+    ///
+    /// The launch attempt is one shot sitting behind a consent form and a
+    /// network round trip, and everything that can swallow it — the app not yet
+    /// frontmost, a launch with no signal — leaves no way back: iOS asks once
+    /// per install and there is no second launch that retries. Anyone who
+    /// reaches the ad button without having been asked gets asked here.
+    func requestTrackingIfNeeded() async {
+        refreshTrackingDenied()
+        guard ATTrackingManager.trackingAuthorizationStatus == .notDetermined else { return }
+        // Through `prepare` rather than straight to the prompt, so consent still
+        // comes first and a launch already mid-sequence is joined, not raced.
+        await prepare()
+    }
+
+    /// Waits for the app to be frontmost, and reports whether it got there.
+    ///
+    /// Polls instead of observing `didBecomeActive`: the notification can land
+    /// between reading the state and subscribing to it, and an observer that
+    /// starts one instant late waits forever for something that has already
+    /// happened. That was a launch which silently never asked for tracking at
+    /// all — the failure this is written to avoid.
+    private func waitUntilActive() async -> Bool {
+        for _ in 0..<50 {
+            if UIApplication.shared.applicationState == .active { return true }
+            try? await Task.sleep(for: .milliseconds(100))
         }
+        return UIApplication.shared.applicationState == .active
+    }
+
+    private func refreshTrackingDenied() {
+        isTrackingDenied = ATTrackingManager.trackingAuthorizationStatus == .denied
     }
 }
 

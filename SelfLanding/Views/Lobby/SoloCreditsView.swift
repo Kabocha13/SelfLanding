@@ -14,6 +14,7 @@ struct SoloCreditsView: View {
     let onOpenStore: () -> Void
     let onClose: () -> Void
 
+    @Environment(\.openURL) private var openURL
     @State private var message: String?
 
     private var isBusy: Bool { ads.isLoading || ads.isPresenting }
@@ -33,6 +34,9 @@ struct SoloCreditsView: View {
                             startButton(onStart)
                         }
                         note("回数は溜めておけます。まとめて貯めておけば、電波のない場所でもそのぶん飛べます。")
+                        if ads.isTrackingDenied {
+                            trackingSettingsRow
+                        }
                         storeRow
                     }
                     .padding(.horizontal, 20)
@@ -42,7 +46,14 @@ struct SoloCreditsView: View {
             }
         }
         .foregroundStyle(.white)
-        .task { await ads.load() }
+        .task {
+            // The tracking prompt belongs here as much as at launch: this is the
+            // one screen where the ads are actually spent, and a player whose
+            // launch swallowed the prompt would otherwise never be asked at all.
+            // Does nothing once the question has an answer.
+            await ads.requestTrackingIfNeeded()
+            await ads.load()
+        }
         .alert(
             "お知らせ",
             isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })
@@ -177,6 +188,31 @@ struct SoloCreditsView: View {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .stroke(Color.white.opacity(0.09), lineWidth: 1)
             )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Only for the player who turned tracking down. iOS will not ask twice, so
+    /// Settings is the only way back, and it stays quiet — declining costs the
+    /// player nothing here, and the row is a door, not a nag.
+    private var trackingSettingsRow: some View {
+        Button {
+            if let url = URL(string: UIApplication.openSettingsURLString) {
+                openURL(url)
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text("広告のパーソナライズは「設定」から変更できます")
+                    .font(Theme.caption2)
+                    .foregroundStyle(.white.opacity(0.35))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+                Image(systemName: "arrow.up.forward")
+                    .font(Theme.caption2.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.3))
+                Spacer(minLength: 0)
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
