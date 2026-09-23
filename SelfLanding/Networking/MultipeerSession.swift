@@ -47,7 +47,25 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
     /// Counts down while `.reconnecting` so the UI can say how long the flight
     /// has left before it is given up on.
     @Published private(set) var reconnectSecondsRemaining: Int?
-    var onMessage: ((GameMessage) -> Void)?
+
+    /// Assigning a handler drains whatever arrived before it existed, so the
+    /// gap between the link coming up and the game being built costs nothing.
+    var onMessage: ((GameMessage) -> Void)? {
+        get { messageHandler }
+        set {
+            messageHandler = newValue
+            guard newValue != nil else {
+                pendingInbound.removeAll()
+                return
+            }
+            guard !pendingInbound.isEmpty else { return }
+            // Next turn of the main loop rather than here: the handler is
+            // installed from `GameCoordinator.init`, and handing it a message
+            // mid-initialisation would have it mutating an object that is not
+            // finished being built.
+            Task { @MainActor [weak self] in self?.drainPendingInbound() }
+        }
+    }
 
     let role: Role
     private let myPeerID: MCPeerID
@@ -62,6 +80,19 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
     private var fallbackInviteTasks: [MCPeerID: Task<Void, Never>] = [:]
     private var connectConfirmTask: Task<Void, Never>?
     private var reconnectDeadlineTask: Task<Void, Never>?
+    private var messageHandler: ((GameMessage) -> Void)?
+    /// Messages that landed before anyone was listening. `GameCoordinator` is
+    /// built when `.connected` is published — up to `connectConfirmDelay` after
+    /// the link actually came up, and the two devices reach that point at
+    /// different moments. Whatever the peer said in that gap used to be dropped
+    /// on the floor, which is enough to leave the handshake half-finished with
+    /// both sides waiting on each other forever.
+    private var pendingInbound: [GameMessage] = []
+    /// Reliable messages written while no peer was connected. `MCSession.send`
+    /// to an empty peer list is a silent no-op, so a link that blips at the
+    /// wrong moment used to lose whichever one-shot was in flight.
+    private var pendingOutbound: [GameMessage] = []
+    private static let maxQueuedMessages = 32
 
     init(role: Role) {
         self.role = role
@@ -113,6 +144,10 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
     /// nothing re-reports the peers on the way back, so returning to the app
     /// has to rebuild discovery by hand.
     func refreshAfterForeground() {
+        // The hint sends the player to Settings for Wi-Fi or the local-network
+        // permission. Coming back is the one moment the old failure is worth
+        // forgetting — the delegates re-report it at once if it still holds.
+        discoveryError = nil
         switch connectionState {
         case .searching, .connecting:
             guard session.connectedPeers.isEmpty else { return }
@@ -131,11 +166,19 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
     }
 
     func send(_ message: GameMessage, reliable: Bool) {
-        guard !session.connectedPeers.isEmpty, let data = MessageCodec.encode(message) else { return }
+        // Unreliable traffic is positional state that the next tick replaces,
+        // so dropping it is right. A reliable message is a one-shot the game
+        // has no way to reproduce, so it waits for the link instead.
+        guard !session.connectedPeers.isEmpty else {
+            if reliable { enqueueOutbound(message) }
+            return
+        }
+        guard let data = MessageCodec.encode(message) else { return }
         do {
             try session.send(data, toPeers: session.connectedPeers, with: reliable ? .reliable : .unreliable)
         } catch {
             log.error("send failed: \(error.localizedDescription)")
+            if reliable { enqueueOutbound(message) }
         }
     }
 
@@ -145,9 +188,42 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
         clearReconnectCountdown()
         stopDiscovery()
         session.disconnect()
+        pendingOutbound.removeAll()
         onMessage = nil
         pairCode = nil
         connectionState = .waitingForCode
+    }
+
+    private func drainPendingInbound() {
+        guard let handler = messageHandler, !pendingInbound.isEmpty else { return }
+        let queued = pendingInbound
+        pendingInbound.removeAll()
+        log.info("delivering \(queued.count) buffered message(s)")
+        queued.forEach(handler)
+    }
+
+    private func enqueueInbound(_ message: GameMessage) {
+        pendingInbound.append(message)
+        if pendingInbound.count > Self.maxQueuedMessages {
+            pendingInbound.removeFirst(pendingInbound.count - Self.maxQueuedMessages)
+        }
+    }
+
+    private func enqueueOutbound(_ message: GameMessage) {
+        pendingOutbound.append(message)
+        if pendingOutbound.count > Self.maxQueuedMessages {
+            pendingOutbound.removeFirst(pendingOutbound.count - Self.maxQueuedMessages)
+        }
+    }
+
+    /// Called once the link is confirmed, in the order the messages were
+    /// written. `send` re-queues anything that still cannot go out.
+    private func flushPendingOutbound() {
+        guard !pendingOutbound.isEmpty, !session.connectedPeers.isEmpty else { return }
+        let queued = pendingOutbound
+        pendingOutbound.removeAll()
+        log.info("flushing \(queued.count) queued message(s)")
+        queued.forEach { send($0, reliable: true) }
     }
 
     static func normalizedPairCode(_ raw: String) -> String {
@@ -282,6 +358,7 @@ final class MultipeerSession: NSObject, ObservableObject, GameTransport {
                 guard !Task.isCancelled, let self, !self.session.connectedPeers.isEmpty else { return }
                 self.clearReconnectCountdown()
                 self.connectionState = .connected
+                self.flushPendingOutbound()
             }
         case .notConnected:
             cancelInviteExpiry(for: peer)
@@ -399,7 +476,11 @@ extension MultipeerSession: MCSessionDelegate {
     nonisolated func session(_ session: MCSession, didReceive data: Data, fromPeer peerID: MCPeerID) {
         guard let message = MessageCodec.decode(data) else { return }
         Task { @MainActor in
-            self.onMessage?(message)
+            if let handler = self.messageHandler {
+                handler(message)
+            } else {
+                self.enqueueInbound(message)
+            }
         }
     }
 

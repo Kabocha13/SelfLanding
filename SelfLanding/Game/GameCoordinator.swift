@@ -131,6 +131,7 @@ final class GameCoordinator: ObservableObject {
     private var lastTickDate: Date?
     private var tickCounter = 0
     private var contactTimeoutTask: Task<Void, Never>?
+    private var handshakeKeepAliveTask: Task<Void, Never>?
 
     private var instructionsTotal = 0
     /// Directives the pilot has flown and acknowledged (read by the co-op tutorial).
@@ -171,6 +172,8 @@ final class GameCoordinator: ObservableObject {
     private var cabinCallExpiresAt: Double?
     private let cabinCallGraceSec = 5.0
     private let cabinCallIntervalRange = 5.0...10.0
+    /// How often an unanswered handshake step is restated.
+    private static let handshakeResendInterval: Duration = .seconds(2)
     /// When true, the sim tick yields so modal UI stays responsive.
     private var isPausedForUI = false
 
@@ -226,6 +229,9 @@ final class GameCoordinator: ObservableObject {
             after(0.3) { [weak self] in
                 self?.sendDifficultyPreference()
             }
+            // Only a peer session starts here with no mission in hand; the
+            // single-device tutorial is handed one and has nothing to negotiate.
+            startHandshakeKeepAlive()
         }
 
         if autoReady, phase == .briefing {
@@ -238,6 +244,8 @@ final class GameCoordinator: ObservableObject {
         tickTimer?.invalidate()
         tickTimer = nil
         contactTimeoutTask?.cancel()
+        handshakeKeepAliveTask?.cancel()
+        handshakeKeepAliveTask = nil
         UIApplication.shared.isIdleTimerDisabled = false
         FlightAmbientSound.stop()
         transport.onMessage = nil
@@ -1182,13 +1190,33 @@ final class GameCoordinator: ObservableObject {
         if !isSolo {
             guard remoteRestartRequested, let seed = restartSeed else { return }
             if let remote = remoteDifficultyPreference {
-                difficulty = [localDifficultyPreference, remote].randomElement() ?? localDifficultyPreference
+                difficulty = Self.resolvedDifficulty(localDifficultyPreference, remote, seed: seed)
             }
             resetForNewGame(seed: seed)
         } else {
             guard let seed = restartSeed else { return }
             resetForNewGame(seed: seed)
         }
+    }
+
+    /// Unlike the opening handshake — where only the pilot picks and then sends
+    /// the answer over — a restart is resolved on both devices at once, so it has
+    /// to come out the same on each. The coin flip is taken from the shared seed;
+    /// each side's own generator used to take it, which handed the two players
+    /// missions built from different difficulties half the time whenever their
+    /// preferences disagreed. Order-independent, because the two roles hold the
+    /// same pair the other way round.
+    private static func resolvedDifficulty(
+        _ a: Difficulty,
+        _ b: Difficulty,
+        seed: UInt64
+    ) -> Difficulty {
+        guard a != b else { return a }
+        let order = Difficulty.allCases
+        let pair = [a, b].sorted {
+            (order.firstIndex(of: $0) ?? 0) < (order.firstIndex(of: $1) ?? 0)
+        }
+        return seed.isMultiple(of: 2) ? pair[0] : pair[1]
     }
 
     private func resetForNewGame(seed: UInt64) {
@@ -1329,7 +1357,15 @@ final class GameCoordinator: ObservableObject {
             startPlaying()
 
         case .state(let snapshot):
-            guard role == .atc, phase == .playing else { return }
+            guard role == .atc else { return }
+            // `.begin` is a single message with no reply. If it went missing the
+            // radar would stay dark through a flight that is already under way,
+            // so the first snapshot doubles as the start signal.
+            if phase == .briefing, mission != nil {
+                log.info("snapshot before begin — starting from it instead")
+                startPlaying()
+            }
+            guard phase == .playing else { return }
             latestSnapshot = snapshot
             radarContactLost = false
             scheduleContactTimeout()
@@ -1403,7 +1439,20 @@ final class GameCoordinator: ObservableObject {
             finishLocally(outcome: outcome, stats: stats)
 
         case .restart(let seed, let preference):
-            guard phase == .result else { return }
+            guard phase == .result else {
+                // We have already restarted, so our own restart never landed and
+                // the peer is still on the result screen waiting for it. Say it
+                // again, carrying the seed of the flight actually loaded — with
+                // the preference rather than the resolved difficulty, so the peer
+                // arrives at the same answer we did.
+                if role == .pilot, phase == .briefing, let mission {
+                    transport.send(.restart(
+                        seed: mission.seed,
+                        difficulty: localDifficultyPreference
+                    ))
+                }
+                return
+            }
             remoteRestartRequested = true
             if let seed { restartSeed = seed }
             if let preference { remoteDifficultyPreference = preference }
@@ -1413,6 +1462,52 @@ final class GameCoordinator: ObservableObject {
 
     private func sendDifficultyPreference() {
         transport.send(.difficultyPreference(localDifficultyPreference))
+    }
+
+    /// Every step of the peer handshake is one message with no reply —
+    /// `difficultyPreference`, `missionProposal`, `ready`, `restart` — so one
+    /// that goes missing leaves both devices waiting on each other with nothing
+    /// to retry it. The transport now queues what it cannot send, but a message
+    /// written while the link only *looks* up is still lost, so the side that is
+    /// waiting keeps restating what it needs until the phase moves on.
+    private func startHandshakeKeepAlive() {
+        handshakeKeepAliveTask?.cancel()
+        handshakeKeepAliveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.handshakeResendInterval)
+                guard !Task.isCancelled, let self else { return }
+                self.resendPendingHandshake()
+            }
+        }
+    }
+
+    private func resendPendingHandshake() {
+        guard !isDemo, !isSolo, !linkInterrupted else { return }
+        switch phase {
+        case .waitingMission:
+            // The pilot cannot pick a mission before it hears the ATC's
+            // preference, and the ATC cannot leave this phase before the
+            // mission arrives. Both restate their own half.
+            transport.send(.difficultyPreference(localDifficultyPreference))
+        case .briefing:
+            // A ready from the peer proves it has the mission, so until then the
+            // proposal is worth repeating. The ATC ignores a duplicate.
+            if role == .pilot, let mission, !remoteReady {
+                transport.send(.missionProposal(seed: mission.seed, difficulty: mission.difficulty))
+            }
+            if localReady, !remoteReady {
+                transport.send(.ready)
+            }
+        case .playing:
+            break
+        case .result:
+            if localRestartRequested, !remoteRestartRequested {
+                transport.send(.restart(
+                    seed: role == .pilot ? restartSeed : nil,
+                    difficulty: localDifficultyPreference
+                ))
+            }
+        }
     }
 
     private func resolveDifficultyIfReady() {
